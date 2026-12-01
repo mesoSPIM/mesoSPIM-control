@@ -15,6 +15,11 @@ import glob
 import os
 import sys
 from PyQt5 import QtWidgets, QtCore
+try:  # QtWebEngine must be imported before QApplication exists, after AA_ShareOpenGLContexts; used by the ASLM simulator window
+    QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_ShareOpenGLContexts, True)
+    from PyQt5 import QtWebEngineWidgets  # noqa: F401
+except ImportError:
+    pass  # ponytail: duplicates PR #117's mesoSPIM_DataViewer.prepare_qt(); drop this block once #117 is merged
 import qdarkstyle
 package_directory = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(

@@ -560,7 +560,7 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
         self.actionBeam_Profile.triggered.connect(self.launch_beam_profile_window)
 
         # ASLM scan simulator: self-contained HTML page in the docs, opened in the default browser
-        self.actionASLM_Simulator = QtWidgets.QAction("ASLM scan simulator (beta, opens in browser)", self)
+        self.actionASLM_Simulator = QtWidgets.QAction("ASLM scan simulator (beta)", self)
         self.menuUtils.addAction(self.actionASLM_Simulator)
         self.actionASLM_Simulator.triggered.connect(self.open_aslm_simulator)
 
@@ -1349,14 +1349,28 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
 
     @QtCore.pyqtSlot()
     def open_aslm_simulator(self):
-        """Open the ASLM scan simulator (docs/source/_static/aslm_simulator.html) in the default browser;
-        fall back to the online docs copy when the local docs folder is not there."""
+        """Open the ASLM scan simulator (docs/source/_static/aslm_simulator.html) in a built-in Chromium window
+        (PyQtWebEngine), so it never lands in an old system browser such as Internet Explorer.
+        Falls back to the default browser if PyQtWebEngine is missing, and to the online docs copy
+        when the local docs folder is not there."""
         path = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', '..', 'docs', 'source',
                                              '_static', 'aslm_simulator.html'))
         if os.path.isfile(path):
             url = QtCore.QUrl.fromLocalFile(path)
         else:
             url = QtCore.QUrl("https://mesospim.github.io/mesoSPIM-control/_static/aslm_simulator.html")
+        try:
+            from PyQt5.QtWebEngineWidgets import QWebEngineView
+        except ImportError as e:
+            logger.warning(f"PyQtWebEngine not available ({e}), opening the ASLM simulator in the default browser")
+        else:
+            self.aslm_simulator_view = QWebEngineView()  # kept on self so it is not garbage-collected
+            self.aslm_simulator_view.setWindowTitle("ASLM scan simulator (beta)")
+            self.aslm_simulator_view.load(url)
+            self.aslm_simulator_view.resize(1400, 900)
+            fit_window_to_screen(self.aslm_simulator_view)
+            self.aslm_simulator_view.show()
+            return
         if not QtGui.QDesktopServices.openUrl(url):
             QtWidgets.QMessageBox.warning(self, "ASLM scan simulator", f"Could not open:\n{url.toString()}")
 
