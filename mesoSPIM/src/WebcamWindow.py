@@ -40,6 +40,9 @@ class WebcamWindow(QtWidgets.QWidget):
             print("Webcam ID is None, cannot start capture")
 
     def start_capture(self):
+        # Qt's DirectShow backend warns about every camera format it skips (e.g. YUY2/MJPG
+        # with VideoInfo2 headers). Harmless; supported formats are still used.
+        QtCore.QLoggingCategory.setFilterRules("qt.multimedia.plugins.directshow.warning=false")
         webcams = QCameraInfo.availableCameras()
         print(f"Webcams found: {len(webcams)}")
         if len(webcams) > 0:
