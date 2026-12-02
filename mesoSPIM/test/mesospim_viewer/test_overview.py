@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -98,7 +99,7 @@ def test_a_large_acquisition_is_made_from_the_tiles_smaller_copies(tmp_path, mon
     assert overview.voxel_um[1] == 3.5 and overview.shape[1] == overview.shape[2] == 128
     whole = picture(overview)
     assert whole.max() > 0
-    assert opened and all(path.endswith("/1") for path in opened), "only the copy half the size was read"
+    assert opened and all(Path(path).name == "1" for path in opened), "only the copy half the size was read"
     own = np.asarray(real(store=str(paths[0] / "1"), mode="r")[0, 0])
     nearest = np.floor((np.arange(36) + 0.5) * 3.5 / 2.0).astype(int)   # the copy's voxel under each of the overview's
     assert np.array_equal(whole[: own.shape[0], :36, :36], own[:, nearest][:, :, nearest])

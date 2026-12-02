@@ -722,7 +722,7 @@ class Library:
             now = self.clock()
             self._list_watched()
             datasets = list(self.datasets)
-        began = time.monotonic()
+        began = time.perf_counter()  # monotonic ticks only every ~15 ms on Windows
         for dataset in datasets:
             with self._lock:
                 if self._closed:
@@ -741,7 +741,7 @@ class Library:
                         return
                     if dataset not in self.datasets or not dataset.shown:
                         break  # taken off the list or hidden while this look was going on
-                    hurried = self.look_budget_s is not None and time.monotonic() - began > self.look_budget_s
+                    hurried = self.look_budget_s is not None and time.perf_counter() - began > self.look_budget_s
                     self._look_at(dataset, path, now, hurried=hurried)
         for dataset in datasets:
             if not self._read_places(dataset, began):
@@ -788,7 +788,7 @@ class Library:
             with self._lock:
                 dataset.listed_places[position_name(path)] = place
             self._make_way()
-            if self.look_budget_s is not None and time.monotonic() - began > self.look_budget_s:
+            if self.look_budget_s is not None and time.perf_counter() - began > self.look_budget_s:
                 return False
 
     def _look(self, dataset: Dataset, now: float) -> None:
