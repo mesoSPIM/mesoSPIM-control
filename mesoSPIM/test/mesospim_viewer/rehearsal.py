@@ -494,6 +494,11 @@ class Rehearsal:
         return ok, "; ".join(told)
 
     def resizing_and_closing(self):
+        # The limits as they are now: the one for the graphics card is chosen only once the
+        # page has said which card it draws on, after the first check read them.
+        about = self.js(ABOUT)
+        if about:
+            self.about = json.loads(about)
         self.show_only("saved")
         self.window.resize(900, 640)
         self.spin(1.5)
