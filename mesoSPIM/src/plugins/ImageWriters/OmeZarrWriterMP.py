@@ -45,6 +45,7 @@ from mesoSPIM.src.plugins.ImageWriterApi import (
 
 # Install zarr via pip if needed
 from mesoSPIM.src.plugins.utils import install_and_import
+from mesoSPIM.src.utils.acquisitions import without_time_index
 install_and_import('zarr', version='3.1.3')
 import zarr
 
@@ -660,6 +661,18 @@ class OMEZarrWriterMP(ImageWriter):
                 self._shm = None
                 self._ring = None
 
+    @staticmethod
+    def acquisition_stem(uri) -> str:
+        '''The acquisition's name as the files beside the data begin with: without its
+        '.ome.zarr' ending, and with a time lapse's mark after it, so that every time point
+        keeps files of its own ('Sample.ome_Time003.zarr' -> 'Sample_Time003').'''
+        name = Path(uri).name
+        plain = without_time_index(name)
+        if plain == name:
+            return name.removesuffix('.ome.zarr')
+        at = next((i for i, (a, b) in enumerate(zip(name, plain)) if a != b), len(plain))
+        return plain.removesuffix('.ome.zarr') + name[at:at + len(name) - len(plain)]
+
     def metadata_file_info(self) -> str:
         """
         Return the file name for the current metadata file.
@@ -676,7 +689,7 @@ class OMEZarrWriterMP(ImageWriter):
         # '<file>_<tile group>' without the two '.ome.zarr' suffixes, which carried no information.
         # Must stay unique per tile: mesoSPIM_ImageWriter.write_metadata() opens it with 'w'.
         uri = Path(self.req.uri)
-        name = f"{uri.name.removesuffix('.ome.zarr')}_{self.omezarr_group_name.removesuffix('.ome.zarr')}"
+        name = f"{self.acquisition_stem(uri)}_{self.omezarr_group_name.removesuffix('.ome.zarr')}"
         self.metadata_file = str(uri.with_name(name + '_meta.txt'))
         self.metadata_file_describes_this_path = Path(self.current_acquire_file_path).as_posix()
 

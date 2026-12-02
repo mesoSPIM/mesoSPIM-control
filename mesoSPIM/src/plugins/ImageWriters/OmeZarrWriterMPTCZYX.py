@@ -180,15 +180,15 @@ class OMEZarrWriterMPTCZYX(OMEZarrWriterMP):
         shutter_id = 0 if acq['shutterconfig'] == 'Left' else 1
         return f"Mag{mag}_Tile{tile}_Sh{shutter_id}_Rot{acq['rot']}.ome.zarr"
 
-    @staticmethod
-    def side_file_name(uri: str, group_name: str, channel_label: str) -> str:
+    @classmethod
+    def side_file_name(cls, uri: str, group_name: str, channel_label: str) -> str:
         '''The shared beginning of the names of the two small files written beside the data
         for every stack (the metadata text and the maximum projection): the acquisition's
-        name, the tile and the channel. The two '.ome.zarr' endings are left out, as the
-        MP_OME_Zarr_Writer does, because they add length and say nothing.'''
+        name with its time point, the tile and the channel. The two '.ome.zarr' endings are
+        left out, as the MP_OME_Zarr_Writer does, because they add length and say nothing.'''
         # A channel name may hold a filter's name, with spaces or a slash: not in a file name.
         channel = re.sub(r'[^A-Za-z0-9.-]+', '_', channel_label)
-        return f"{Path(uri).name.removesuffix('.ome.zarr')}_{group_name.removesuffix('.ome.zarr')}_Ch{channel}"
+        return f"{cls.acquisition_stem(uri)}_{group_name.removesuffix('.ome.zarr')}_Ch{channel}"
 
     # The longest name zarr writes inside a tile's store: '/<copy>/c/<t>/<c>/<z>/<y>/<x>'.
     # The digits allowed for are generous: 100 copies, 100000 time points, 100 channels,

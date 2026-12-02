@@ -142,6 +142,16 @@ def test_the_time_suffix_is_read_and_stripped():
     assert OMEZarrWriterMPTCZYX.channel_label('488 nm') == '488'
 
 
+def test_the_files_beside_the_data_name_their_time_point_after_the_acquisition():
+    """The metadata and the maximum projection of a time point are named 'Sample_Time003_...'.
+    They were 'Sample.ome_Time003.zarr_...', the mark caught inside the '.ome.zarr' ending."""
+    name = OMEZarrWriterMPTCZYX.side_file_name
+    tile = 'Mag1_Tile0_Sh0_Rot0.ome.zarr'
+    assert name('/data/run/Sample.ome.zarr', tile, '488') == 'Sample_Mag1_Tile0_Sh0_Rot0_Ch488'
+    assert name('/data/run/Sample.ome_Time003.zarr', tile, '488') == 'Sample_Time003_Mag1_Tile0_Sh0_Rot0_Ch488'
+    assert name('/data/run/Mouse_Time2h.ome_Time012.zarr', tile, '488') == 'Mouse_Time2h_Time012_Mag1_Tile0_Sh0_Rot0_Ch488'
+
+
 def test_a_shard_deeper_than_a_chunk_is_refused(tmp_path):
     acq_list = acquisition_list(tmp_path, 0)
     acq = acq_list[0]
