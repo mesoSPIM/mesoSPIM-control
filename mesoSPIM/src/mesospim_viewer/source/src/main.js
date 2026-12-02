@@ -31,6 +31,7 @@ import {
   bindDefaultCopyHandler,
   bindDefaultPasteHandler,
 } from "neuroglancer/unstable/ui/default_clipboard_handling.js";
+import { DATA_TYPE_BYTES } from "neuroglancer/unstable/util/data_type.js";
 import { registerActionListener } from "neuroglancer/unstable/util/event_action_map.js";
 import {
   acquiring,
@@ -131,6 +132,26 @@ function graphicsCard(viewer) {
   }
 }
 
+const MOST_FETCHES = 8;
+// Decoded image data that may be in flight at once, in bytes.
+const FETCH_BUDGET = 250e6;
+
+/** How many chunks may be fetched at once: MOST_FETCHES, or fewer when the largest
+ * chunk of any store shown is so large that as many would not fit in FETCH_BUDGET. */
+function fetchesFor(viewer) {
+  let largest = 0;
+  for (const source of viewer.chunkManager.memoize.map.values()) {
+    const size = source?.spec?.chunkDataSize;
+    const bytes = DATA_TYPE_BYTES[source?.spec?.dataType];
+    if (!size || !bytes) continue;
+    let chunk = bytes;
+    for (const voxels of size) chunk *= voxels;
+    if (chunk > largest) largest = chunk;
+  }
+  if (!(largest > 0)) return MOST_FETCHES;
+  return Math.max(1, Math.min(MOST_FETCHES, Math.floor(FETCH_BUDGET / largest)));
+}
+
 /** Two settings of the engine that decide how quickly the picture follows the operator.
  * Both were measured on tiles laid out as the microscope's writer saves them. */
 function tune(viewer, native, ui = {}) {
@@ -167,11 +188,26 @@ function tune(viewer, native, ui = {}) {
   // depth slider, chunks of planes long passed were then served before the ones on
   // screen. With eight in flight the engine keeps deciding what comes next: the picture
   // was sharp five to eight times sooner after a drag, for a third of the requests.
-  try {
-    viewer.chunkQueueManager.capacities.download.itemLimit.value = 8;
-  } catch (error) {
-    console.warn("the number of chunks fetched at once could not be set", error);
-  }
+  //
+  // Fewer where the chunks are very large. The engine's memory limits count a chunk
+  // only once it has arrived; one in flight is held several times over (as it was
+  // read, decoded, and handed to the page). A dataset saved with chunks of 240 MB,
+  // looked at in 3D at the finest copy, took 15 GB with eight in flight, and the
+  // page's process was ended by the system: the window went blank. With one it
+  // stayed near the limits. So the chunks in flight together stay under FETCH_BUDGET.
+  const fetches = () => {
+    try {
+      const limit = viewer.chunkQueueManager.capacities.download.itemLimit;
+      const wanted = fetchesFor(viewer);
+      if (limit.value !== wanted) limit.value = wanted;
+    } catch (error) {
+      console.warn("the number of chunks fetched at once could not be set", error);
+    }
+  };
+  fetches();
+  // A store's chunk sources are made as its copies are first drawn: looked for again
+  // twice a second, which is before much of a new copy can have been asked for.
+  setInterval(fetches, 500);
   // Once a second the engine gathers figures on every chunk source for its screenshot
   // dialog. Only the engine's own interface has that dialog. With 200 tiles the gathering
   // held the picture up for 40 to 85 ms each time: a hitch once a second while moving.

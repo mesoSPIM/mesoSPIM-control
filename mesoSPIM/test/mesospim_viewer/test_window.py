@@ -416,6 +416,43 @@ def test_the_microscopes_feed_reaches_the_library_through_the_window(tmp_path, q
 
 
 @pytest.mark.qt
+def test_a_page_whose_process_ends_is_started_again_and_says_so(tmp_path, qt_app, windows, caplog):
+    """The page is drawn by a process of its own. When that ended (out of memory, on a
+    dataset with very large chunks) the window stayed blank without a word."""
+    psutil = pytest.importorskip("psutil")
+    app, qt = qt_app
+    a_run(tmp_path, "run_a")
+    window = windows(tmp_path)
+    assert _page_until(qt, window.web, lambda s: s["listed"] == [["run_a", True]])["notice"] is None
+
+    def renderers():
+        found = []
+        for child in psutil.Process().children(recursive=True):
+            try:
+                if "--type=renderer" in " ".join(child.cmdline()):
+                    found.append(child)
+            except psutil.Error:
+                pass
+        return found
+
+    before = renderers()
+    assert before, "the page has a process of its own"
+    loaded = []
+    window.web.loadFinished.connect(loaded.append)
+    with caplog.at_level("ERROR"):
+        for process in before:
+            process.kill()
+        # Nothing is asked of the page until it has loaded again: a question put to a
+        # page without a process is never answered.
+        assert _until(qt, lambda: loaded, timeout_s=30) == [True], "the page was loaded again"
+        seen = _page_until(qt, window.web, lambda s: s["listed"] == [["run_a", True]] and s["notice"], timeout_s=60)
+    assert seen and seen["listed"] == [["run_a", True]], "the page is back, with what was shown"
+    assert "started again" in seen["notice"]
+    assert any("page process ended" in record.getMessage() for record in caplog.records)
+    assert {p.pid for p in renderers()}.isdisjoint({p.pid for p in before})
+
+
+@pytest.mark.qt
 def test_closing_the_window_stops_its_viewer(tmp_path, qt_app):
     app, qt = qt_app
     from mesoSPIM.src.mesospim_viewer.window import make_window_class

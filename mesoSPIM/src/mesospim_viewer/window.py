@@ -46,6 +46,19 @@ logger = logging.getLogger(__name__)
 POLL_MS = 1000
 # Frames are passed over while this many wait to be taken in.
 WAITING_PLANES = 8
+# The page is started again when its process ends, but not more often than this:
+# a page that ends at once every time would otherwise be started without end.
+MOST_RESTARTS = 3
+RESTARTS_WITHIN_S = 120.0
+PAGE_ENDED = (
+    "The picture stopped: its process ended, most likely because it ran out of memory. "
+    "It was started again. In 3D, a lower Detail needs less memory."
+)
+PAGE_GONE = (
+    "<body style='background:#1b2430;color:#d8dee9;font:15px sans-serif;padding:2em'>"
+    "The picture stopped several times in a row and was not started again. "
+    "Close this window and open the Data viewer again; mesoSPIM's log says more.</body>"
+)
 
 
 def make_window_class():
@@ -77,6 +90,11 @@ def make_window_class():
             # paths, so drops are taken here, from the web view: its drawing
             # surface passes every drag up to it.
             self.web.installEventFilter(self)
+            # The page is drawn by a process of its own, which the system ends when it
+            # asks for more memory than it can have. The window then showed nothing,
+            # without a word, until it was closed.
+            self._restarts: list[float] = []
+            self.web.page().renderProcessTerminated.connect(self._page_ended)
 
             self.open_requested.connect(self.ask_and_open)
             self.viewer.on_open(self.open_requested.emit)
@@ -224,6 +242,36 @@ def make_window_class():
                     self.library.poll()
             except Exception:  # noqa: BLE001 -- the next look may well succeed
                 logger.exception("looking at the data folder failed")
+
+        # -- the page's process ----------------------------------------------------------
+
+        def _page_ended(self, status, exit_code) -> None:
+            """The process that draws the page has ended: say so, and start the page again.
+
+            What is shown is kept by Python, so the page that starts finds it all there.
+            """
+            if self._closing:
+                return
+            now = time.monotonic()
+            self._restarts = [at for at in self._restarts if now - at < RESTARTS_WITHIN_S] + [now]
+            if len(self._restarts) > MOST_RESTARTS:
+                logger.error(
+                    "The Data viewer's page process ended again (status %s, exit code %s): %d times in %d s, "
+                    "so it is not started again. Close the window and open it again.",
+                    int(status), exit_code, len(self._restarts), RESTARTS_WITHIN_S,
+                )
+                self.web.setHtml(PAGE_GONE)
+                return
+            logger.error(
+                "The Data viewer's page process ended (status %s, exit code %s), most likely out of memory. "
+                "The page is started again.", int(status), exit_code,
+            )
+            self.viewer.say(PAGE_ENDED)
+            QtCore.QTimer.singleShot(500, self._start_page_again)
+
+        def _start_page_again(self) -> None:
+            if not self._closing:
+                self.web.setUrl(qt.QUrl(self.viewer.url))
 
         # -- Qt's own ---------------------------------------------------------------------
 
