@@ -23,20 +23,17 @@ class SetupDialog(QtWidgets.QDialog):
         super().__init__(main_window)
         cfg, state = main_window.cfg, main_window.state
         self.setWindowTitle('Automated ETL adjustment')
+        self.setStyleSheet('font-size: 13pt')
         lay = QtWidgets.QVBoxLayout(self)
         lay.addWidget(QtWidgets.QLabel(
-            ('Would you like to optimize the ETL settings automatically?\n\n' if at_startup else '') +
-            'For each selected zoom and laser, the beam (galvo amplitude 0) must be visible in the image; then the\n'
-            'ETL offset, the focus (F) and the ETL amplitude of the Left and Right arm are adjusted. The values and F positions are saved to\n'
-            f'{state["ETL_cfg_file"]}\nonly if every channel succeeds.'))
+            ('<b>Optimize the ETL settings automatically?</b>' if at_startup else '') +
+            '<ul><li>Adjusts ETL offset, amplitude and focus (F), both arms</li>'
+            f'<li>Uses optimized settings and saves to {os.path.basename(state["ETL_cfg_file"])} if all succeed</li></ul>'))
         warn = QtWidgets.QLabel(
             '<b>Before you start:</b><ul>'
-            '<li>The immersion chamber must be in place and filled with medium that scatters the light.</li>'
-            f'<li>The sample stage will move in Y to the unload position '
-            f'({cfg.stage_parameters["y_unload_position"]} um). Make sure nothing collides.</li>'
-            '<li><b>LASER SAFETY:</b> the lasers will be switched on. Close the enclosure and wear eye '
-            'protection as required.</li></ul>'
-            'Y, F, zoom, filter, laser and galvo settings are restored at the end.')
+            '<li>Chamber in place, filled with medium</li>'
+            f'<li>Stage moves to Y unload ({cfg.stage_parameters["y_unload_position"]} um): check for collisions</li>'
+            '<li><b>LASER SAFETY:</b> lasers turn on. Close the enclosure</li></ul>')
         warn.setStyleSheet('color: #b00000')
         lay.addWidget(warn)
 

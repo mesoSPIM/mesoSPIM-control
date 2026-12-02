@@ -685,6 +685,7 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
         self.ZeroLeftETLButton.toggled.connect(self.zero_left_etl)
         self.ZeroRightETLButton.toggled.connect(self.zero_right_etl)
         self.freezeGalvoButton.toggled.connect(self.zero_galvo_amp)
+        self.etlAutoadjustButton.clicked.connect(lambda: self.etl_autoadjust.start())
         self.LaserHoldButton.toggled.connect(self.set_laser_hold)
 
         self.ChooseETLcfgButton.clicked.connect(self.choose_etl_config)

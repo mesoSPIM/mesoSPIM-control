@@ -2127,6 +2127,21 @@ Focus</string>
                 </property>
                </widget>
               </item>
+              <item row="1" column="0">
+               <widget class="QPushButton" name="etlAutoadjustButton">
+                <property name="font">
+                 <font>
+                  <pointsize>14</pointsize>
+                 </font>
+                </property>
+                <property name="toolTip">
+                 <string>Automated ETL adjustment: finds the ETL offset, amplitude and focus (F) per laser and zoom with a static beam (Y at the unload position) and saves them to the channel settings file. Same as Utils menu, Automated ETL adjustment.</string>
+                </property>
+                <property name="text">
+                 <string>Auto-adjust ETLs...</string>
+                </property>
+               </widget>
+              </item>
              </layout>
             </widget>
            </widget>

@@ -140,7 +140,8 @@ F values in channel settings files are ignored.
 Automated ETL adjustment
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-**Utils → Automated ETL adjustment...** finds the ETL offset and amplitude of both
+**Utils → Automated ETL adjustment...** (also the **Auto-adjust ETLs...** button in the
+**ETL tuning** group) finds the ETL offset and amplitude of both
 arms, and the focus (F), for the selected lasers and zooms, from images of the static
 beam in the empty immersion chamber.  With ``startup['etl_autoadjust_prompt'] = True``
 it is also offered at startup, once the zoom reached its initial position (missing
