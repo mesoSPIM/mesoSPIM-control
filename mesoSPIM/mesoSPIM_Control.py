@@ -88,7 +88,9 @@ def get_parser():
 
 def dark_mode_check(cfg, app):
     if (hasattr(cfg, 'dark_mode') and cfg.dark_mode) or (hasattr(cfg, 'ui_options') and cfg.ui_options['dark_mode']):
-        app.setStyleSheet(qdarkstyle.load_stylesheet(qt_api='pyqt5'))
+        # checked boxes highlighted: qdarkstyle's checked indicator is hard to see
+        app.setStyleSheet(qdarkstyle.load_stylesheet(qt_api='pyqt5') +
+                          'QCheckBox:checked { color: #e8f1f8; background-color: #2f5f86; font-weight: bold }')
 
 
 def get_logger(cfg, package_directory):

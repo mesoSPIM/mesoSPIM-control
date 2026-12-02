@@ -23,7 +23,7 @@ class SetupDialog(QtWidgets.QDialog):
         super().__init__(main_window)
         cfg, state = main_window.cfg, main_window.state
         self.setWindowTitle('Automated ETL adjustment')
-        self.setStyleSheet('font-size: 13pt')
+        self.setStyleSheet('* { font-size: 13pt } QCheckBox { padding: 2px 6px }')   # checked style: app-wide (dark mode)
         lay = QtWidgets.QVBoxLayout(self)
         lay.addWidget(QtWidgets.QLabel(
             ('<b>Optimize the ETL settings automatically?</b>' if at_startup else '') +
