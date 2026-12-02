@@ -410,8 +410,60 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
                 self.Z_Position_Indicator.setText(self.pos2str(self.z_position)+' µm')
                 self.Focus_Position_Indicator.setText(self.pos2str(self.f_position)+' µm')
                 self.Rotation_Position_Indicator.setText(self.pos2str(self.theta_position)+'°')
+                self.update_relative_indicators(pos_dict)
                 self.update_limit_cues()
                 #self.state['position'] = dict['position'] # this must be done in the core thread
+
+    def create_relative_indicators(self):
+        """Blue relative read-outs under the (absolute) position indicators, shown only for zeroed axes."""
+        indicators = {'x': self.X_Position_Indicator, 'y': self.Y_Position_Indicator, 'z': self.Z_Position_Indicator,
+                      'theta': self.Rotation_Position_Indicator, 'f': self.Focus_Position_Indicator}
+        self.relative_indicators = {}
+        for axis, indicator in indicators.items():
+            rel = QtWidgets.QLineEdit(indicator.parentWidget())
+            rel.setObjectName(f'{axis}_Relative_Indicator')
+            rel.setReadOnly(True)
+            rel.setFont(indicator.font())
+            rel.setAlignment(QtCore.Qt.AlignCenter)
+            rel.setStyleSheet('QLineEdit { color: #e8f1f8; background-color: #2f5f86; font-weight: bold; }')
+            rel.setToolTip('Relative to the position where ZERO was pressed (display only). '
+                           'Stage moves and the acquisition table use the absolute position on the left.')
+            rel.hide()
+            # Stack the relative read-out under its absolute indicator, so the row keeps its width.
+            layout = self.horizontalLayout_3
+            index = layout.indexOf(indicator)
+            layout.removeWidget(indicator)
+            column = QtWidgets.QVBoxLayout()
+            column.setSpacing(2)
+            column.addWidget(indicator)
+            column.addWidget(rel)
+            layout.insertLayout(index, column)
+            self.relative_indicators[axis] = rel
+        self.zero_buttons = {'x': self.xyZeroButton, 'y': self.xyZeroButton, 'z': self.zZeroButton,
+                             'f': self.focusZeroButton, 'theta': self.rotZeroButton}
+
+    def update_relative_indicators(self, pos_dict):
+        """Show 'absolute - reference' in red for every zeroed axis (state['position_reference'])."""
+        if not hasattr(self, 'relative_indicators'):
+            return
+        reference = self.state['position_reference'] or {}
+        for axis, rel in self.relative_indicators.items():
+            zeroed = axis in reference and f'{axis}_pos' in pos_dict
+            if zeroed:
+                unit = '°' if axis == 'theta' else ' µm'
+                rel.setText('Δ ' + self.pos2str(pos_dict[f'{axis}_pos'] - reference[axis]) + unit)
+            if rel.isVisible() != zeroed:
+                rel.setVisible(zeroed)
+        if reference != getattr(self, '_shown_reference', {}):
+            # Keep the ZERO buttons in step when the reference changes elsewhere (remote zero/unzero).
+            # Only on a change, so a click is not undone before Core has stored its reference.
+            self._shown_reference = dict(reference)
+            for button in set(self.zero_buttons.values()):
+                checked = any(axis in reference for axis, b in self.zero_buttons.items() if b is button)
+                if button.isChecked() != checked:
+                    button.blockSignals(True)
+                    button.setChecked(checked)
+                    button.blockSignals(False)
 
     @QtCore.pyqtSlot(dict)
     def update_progressbars(self,dict):
@@ -515,6 +567,11 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
         self.menuUtils.addAction(self.actionBeam_Profile)
         self.actionBeam_Profile.triggered.connect(self.launch_beam_profile_window)
 
+        # ASLM scan simulator: self-contained HTML page in the docs, opened in the default browser
+        self.actionASLM_Simulator = QtWidgets.QAction("ASLM scan simulator (beta)", self)
+        self.menuUtils.addAction(self.actionASLM_Simulator)
+        self.actionASLM_Simulator.triggered.connect(self.open_aslm_simulator)
+
         # Help menu: project website, online docs, ZMB Dozuki guides
         self.menuHelp = self.menuBar.addMenu("Help")  # menuBar is the widget from the .ui file
         self.menuHelp.addAction("About",
@@ -561,6 +618,7 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
 
         self.xyzrotStopButton.pressed.connect(self.sig_stop_movement.emit)
 
+        self.create_relative_indicators()
         self.xyZeroButton.clicked.connect(lambda bool: self.sig_zero_axes.emit(['x','y']) if bool is True else self.sig_unzero_axes.emit(['x','y']))
         self.zZeroButton.clicked.connect(lambda bool: self.sig_zero_axes.emit(['z']) if bool is True else self.sig_unzero_axes.emit(['z']))
         self.focusZeroButton.clicked.connect(lambda bool: self.sig_zero_axes.emit(['f']) if bool is True else self.sig_unzero_axes.emit(['f']))
@@ -619,6 +677,7 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
         self.ZeroLeftETLButton.toggled.connect(self.zero_left_etl)
         self.ZeroRightETLButton.toggled.connect(self.zero_right_etl)
         self.freezeGalvoButton.toggled.connect(self.zero_galvo_amp)
+        self.LaserHoldButton.toggled.connect(self.set_laser_hold)
 
         self.ChooseETLcfgButton.clicked.connect(self.choose_etl_config)
         self.SaveETLParametersButton.clicked.connect(self.save_etl_config)
@@ -1263,12 +1322,12 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
     @QtCore.pyqtSlot()
     def launch_beam_profile_window(self):
         """Start mesoSPIM/src/utils/beam_profile_gui_qt.py as an independent process, preloaded
-        with the last acquired TIFF stack, or empty (browse or drag and drop a file there).
-        Magnification comes from the acquisition's zoom (last stack) or the current zoom."""
+        with the last snap (beam images are taken with the Snap button), or empty (browse or
+        drag and drop a file there). Magnification comes from the snap's zoom or the current zoom."""
         msg_box = QtWidgets.QMessageBox(self)
         msg_box.setWindowTitle("Beam profile")
-        msg_box.setText("Load the most recently acquired stack, or browse for a TIFF file yourself?")
-        last_button = msg_box.addButton("Last acquired stack", QtWidgets.QMessageBox.AcceptRole)
+        msg_box.setText("Load the most recent snap (taken with the Snap button), or browse for a TIFF file yourself?")
+        last_button = msg_box.addButton("Last snap", QtWidgets.QMessageBox.AcceptRole)
         msg_box.addButton("Browse for TIFF file...", QtWidgets.QMessageBox.ActionRole)
         cancel_button = msg_box.addButton(QtWidgets.QMessageBox.Cancel)
         msg_box.exec_()
@@ -1278,27 +1337,53 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
 
         filename, zoom = None, self.state['zoom']
         if clicked == last_button:
-            acq = getattr(self.core.image_writer, 'acq', None)
-            path = getattr(self.core.image_writer, 'path', None)
-            if acq is None or path is None or not os.path.isfile(path):
-                QtWidgets.QMessageBox.warning(self, "Beam profile", "No completed acquisition found yet.")
+            path = getattr(self.core.image_writer, 'last_snap_path', None)
+            if path is None or not os.path.isfile(path):
+                QtWidgets.QMessageBox.warning(self, "Beam profile",
+                                              "No snap taken in this session yet.\n"
+                                              "Take one with the Snap button, or browse for a TIFF file.")
                 return
-            if not path.lower().endswith(('.tif', '.tiff')):
-                QtWidgets.QMessageBox.warning(self, "Beam profile", f"The last acquisition is not a TIFF file:\n{path}")
-                return
-            filename, zoom = path, acq['zoom']
+            filename, zoom = path, self.core.image_writer.last_snap_zoom or zoom
 
         script_path = os.path.join(os.path.dirname(__file__), 'utils', 'beam_profile_gui_qt.py')
         cmd = [sys.executable, script_path,
                '--pixel-pitch', str(self.cfg.camera_parameters['x_pixel_size_in_microns']),
                '--mag', str(self._parse_zoom_magnification(zoom)),
-               '--dir', str(self.state['snap_folder'])]
+               '--dir', str(self.state['snap_folder']),
+               '--laser', str(self.state['laser'])]
         if filename:
             cmd.append(filename)
         try:
             subprocess.Popen(cmd)
         except Exception as e:
             QtWidgets.QMessageBox.critical(self, "Beam profile", f"Failed to launch beam profile tool:\n{e}")
+
+    @QtCore.pyqtSlot()
+    def open_aslm_simulator(self):
+        """Open the ASLM scan simulator (docs/source/_static/aslm_simulator.html) in a built-in Chromium window
+        (PyQtWebEngine), so it never lands in an old system browser such as Internet Explorer.
+        Falls back to the default browser if PyQtWebEngine is missing, and to the online docs copy
+        when the local docs folder is not there."""
+        path = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', '..', 'docs', 'source',
+                                             '_static', 'aslm_simulator.html'))
+        if os.path.isfile(path):
+            url = QtCore.QUrl.fromLocalFile(path)
+        else:
+            url = QtCore.QUrl("https://mesospim.github.io/mesoSPIM-control/_static/aslm_simulator.html")
+        try:
+            from PyQt5.QtWebEngineWidgets import QWebEngineView
+        except ImportError as e:
+            logger.warning(f"PyQtWebEngine not available ({e}), opening the ASLM simulator in the default browser")
+        else:
+            self.aslm_simulator_view = QWebEngineView()  # kept on self so it is not garbage-collected
+            self.aslm_simulator_view.setWindowTitle("ASLM scan simulator (beta)")
+            self.aslm_simulator_view.load(url)
+            self.aslm_simulator_view.resize(1400, 900)
+            fit_window_to_screen(self.aslm_simulator_view)
+            self.aslm_simulator_view.show()
+            return
+        if not QtGui.QDesktopServices.openUrl(url):
+            QtWidgets.QMessageBox.warning(self, "ASLM scan simulator", f"Could not open:\n{url.toString()}")
 
     @staticmethod
     def _parse_zoom_magnification(zoom_string):
@@ -1416,6 +1501,18 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
                 self.LeftETLOffsetSpinBox.setEnabled(True)
                 self.LeftETLAmplitudeSpinBox.setEnabled(True)
                 self.ZeroLeftETLButton.setEnabled(True)
+
+    def set_laser_hold(self, checked):
+        '''Other tab: hold the laser continuously on (no per-frame pulsing) while Live runs.
+        Read by mesoSPIM_Core.live() every frame, so it also switches on/off during a running Live.'''
+        self.state['laser_hold_on'] = bool(checked)
+        if checked:
+            self.LaserHoldButton.setText('Laser held ON in Live (click to release)')
+            self.LaserHoldButton.setStyleSheet('QPushButton {background-color: #c0392b; color: white;}')
+        else:
+            self.LaserHoldButton.setText('⚠ Hold laser ON in Live')
+            self.LaserHoldButton.setStyleSheet('')
+        logger.info(f"Hold laser ON in Live: {bool(checked)}")
 
     def zero_galvo_amp(self):
         '''Set the amplitude of both galvos to zero, or back to where it was, depending on button state'''
