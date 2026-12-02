@@ -393,6 +393,8 @@ class OMEZarrWriterMP(ImageWriter):
         for i in range(ring_buffer_size):
             self._free_q.put(i)
 
+        laser = acq['laser'].removesuffix('nm').strip()  # the channel's name: '488 nm' -> '488'
+
         # --- Spawn writer process, which owns Live3DPyramidWriter ---
         writer_kwargs = dict(
             spec=spec,
