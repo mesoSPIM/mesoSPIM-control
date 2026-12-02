@@ -137,6 +137,75 @@ tiling: acquisition rows keep their own F values.  When the checkbox is off,
 F values in channel settings files are ignored.
 
 
+Automated ETL adjustment
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+**Utils → Automated ETL adjustment...** finds the ETL offset and amplitude of both
+arms, and the focus (F), for the selected lasers and zooms, from images of the static
+beam in the empty immersion chamber.  With ``startup['etl_autoadjust_prompt'] = True``
+it is also offered at startup, once the zoom reached its initial position (missing
+in the config: ``False``, with a console warning).
+
+Before starting: the immersion chamber must be in place and filled with medium that
+scatters the light, and the lasers will be switched on (laser safety).  The sample
+stage moves in Y to ``stage_parameters['y_unload_position']``.
+
+For each zoom, then each arm (Left, Right), then each laser:
+
+1. filter set to the selected one (default *Empty*), galvo amplitude 0, ETL
+   amplitude 0, laser intensity 20 % (halved while the image saturates).  The beam
+   must then be visible in the image, at the current F, the stored F or within
+   ±0.5 and ±1 mm of it.  If it is not, the run stops, nothing is saved, and
+   control goes back to the main window with the microscope as it is (Y unloaded,
+   galvo parked, laser and filter set).  A window lists what to check: the laser
+   is on, the laser shutters are open, the immersion chamber is in the correct
+   position (the light sheet in its centre), and the detection is focused near
+   the beam (use **Live** and the F buttons on the Movement tab).  When the beam is
+   visible, stop Live and press **Repeat ETL optimization** (it starts at the
+   current F); **Abort** restores the settings from before the run.  No beam
+   visible, no optimization.  The camera window (e.g. **Adjust levels**) stays
+   usable during the run;
+2. **offset**, at the stored F of the channel (or the current F): the waist
+   position (vertex of the FWHM² parabola along the beam, also when it lies
+   outside the image, and independent of the focus) is linear in the ETL offset:
+   the stored (or current) offset, one 0.25 V away, then the offset that puts the
+   waist in the middle by a line fit (2–5 images, range 1–4 V).  If the beam is
+   not visible at the start F, it is focused first;
+3. **focus**, on the centred waist: smallest beam FWHM within ±2 mm of the start
+   F.  FWHM² is a parabola in F, so: the start F and ±250 µm, then the vertex of
+   the parabola through the best point and its neighbours, measured, until it
+   stops moving; last, a least-squares parabola with two points where FWHM² has
+   doubled (6–8 images).  No clear minimum inside the range (or outside the stage
+   F limits): abort;
+4. **amplitude**: the curvature of FWHM² along the beam is a parabola in the ETL
+   amplitude, zero for a uniform "needle" (the waist follows the rolling shutter).
+   From amplitude 0 (the last offset image), the stored (or current) amplitude and
+   half of it, the vertex of the parabola, measured, until it stops moving
+   (2–5 images, range 0–1 V).  Pass: max/min FWHM along the beam ≤ 1.1, measured
+   over at least 80 % of the field of view.
+
+ETL voltages never leave 0–5 V (offset ± amplitude).  Each setting is measured on
+the median of 3 snaps with the processor chain bypassed, using the Beam Profile
+tool's fit (Gaussian per column bin, outlier rejection), so dust and scatter spots
+do not bias it.
+
+If any channel fails, the run stops and **nothing is saved**.  Otherwise the ETL
+values, and the F found with the Left arm, are written to the current channel
+settings file (other rows unchanged); a Left/Right F difference above 20 µm is
+reported as a warning (light sheets not coplanar?).  In both cases Y, F, zoom,
+filter, shutter, laser, intensity, galvo and ETL settings are restored, and a report
+shows, for the Left arm (left column) and the Right arm (right column), from top to
+bottom: the best focus, the ETL offset and the ETL amplitude searches, and the
+optimized beam FWHM along its axis (left to right of the image), one line per zoom
+and laser, with a table of the results.  **Save as PNG** saves it; **Repeat ETL adjustment** runs it
+again, e.g. after fixing the hardware.  **Abort** stops at the next image.
+
+The search ranges, steps and thresholds are constants at the top of
+``mesoSPIM/src/utils/etl_autoadjust.py``.  In demo mode, the demo camera shows a
+simulated static beam whenever the galvo amplitude is 0, so the whole routine runs
+without hardware.
+
+
 Camera window
 -------------
 
@@ -255,6 +324,7 @@ The Main window menu bar also has:
   :doc:`Field Curvature & Chromatic Shift <field_curvature>` tool for
   measuring field flatness and axial chromatic aberration from z-stacks of a
   Ronchi grating.
+* **Utils → Automated ETL adjustment...** — see `Automated ETL adjustment`_ above.
 * **Utils → Analyse Beam Profile** — opens the last acquired TIFF stack or a
   chosen/dropped TIFF of a static beam (ETL and galvo not scanning, beam running
   horizontally) and reports the effective illumination NA, the waist FWHM and the

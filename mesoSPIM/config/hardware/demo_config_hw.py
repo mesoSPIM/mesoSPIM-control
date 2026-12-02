@@ -500,6 +500,9 @@ startup = {
 # (F never moves without the user's OK, never during acquisitions; missing F, or F > 500 um away, is flagged and not moved to).
 # False (default, safe): stored F positions are ignored. Can be toggled in the GUI ('Load F positions' checkbox).
 'load_f_from_channel_file' : False,
+# True: after the zoom reached its initial position, offer the automated ETL adjustment (static beam, sample stage
+# at the Y unload position, see the docs). Also in the Utils menu. Missing: False, with a console warning.
+'etl_autoadjust_prompt' : False,
 'zoom' : '2x',
 'pixelsize' : 1.0,
 'laser' : '488 nm',

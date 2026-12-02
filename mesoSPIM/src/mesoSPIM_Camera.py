@@ -97,6 +97,7 @@ class mesoSPIM_Camera(QtCore.QObject):
         logger.info('Camera initialized')
 
         self.processor_chain = ProcessorChain()
+        self.bypass_processing = False  # True during the ETL auto-adjustment: beam widths from raw images
 
     def __del__(self):
         try:
@@ -250,7 +251,7 @@ class mesoSPIM_Camera(QtCore.QObject):
         """"Snap an image and display it"""
         image = self.camera.get_image().T[::-1]
         
-        if self.processor_chain.is_enabled:
+        if self.processor_chain.is_enabled and not self.bypass_processing:
             image = self.processor_chain.process(image)
         
         self.frame_queue_display.append(image) # push the first image into the display queue
@@ -416,10 +417,14 @@ class mesoSPIM_DemoCamera(mesoSPIM_GenericCamera):
         return [self._create_random_image()]
 
     def get_image(self):
+        if self.state['galvo_l_amplitude'] == 0:  # static beam: simulated, follows ETL, F, laser, zoom, arm
+            from .utils.etl_autoadjust import sim_image_from_state
+            # displayed image = raw.T[::-1], so raw = displayed[::-1].T
+            return sim_image_from_state(self.state, self.cfg, (self.x_pixels, self.y_pixels))[::-1].T
         return self._create_random_image()
 
     def get_live_image(self):
-        return [self._create_random_image()]
+        return [self.get_image()]
 
 
 class mesoSPIM_HamamatsuCamera(mesoSPIM_GenericCamera):

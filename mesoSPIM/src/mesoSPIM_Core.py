@@ -96,6 +96,9 @@ class mesoSPIM_Core(QtCore.QObject):
     sig_save_etl_config = QtCore.pyqtSignal()
     # Channel settings F position that passed the safety checks -> MainWindow.offer_channel_f_position (asks the user)
     sig_offer_channel_f_position = QtCore.pyqtSignal(dict)
+    # Automated ETL adjustment (utils/etl_autoadjust.py): progress text, and the result dict at the end
+    sig_etl_autoadjust_progress = QtCore.pyqtSignal(str)
+    sig_etl_autoadjust_done = QtCore.pyqtSignal(object)
 
     sig_remote_control_started = QtCore.pyqtSignal(bool, str)  # Remote Control tab: a transport started (ok, message)
 
@@ -541,6 +544,14 @@ class mesoSPIM_Core(QtCore.QObject):
         logger.info(f'Channel settings: offering F move for {channel}: {f_current} -> {report["f_abs"]} um (waits for the user)')
         self.sig_offer_channel_f_position.emit(proposal)
 
+    @QtCore.pyqtSlot(object)
+    def run_etl_autoadjust(self, job):
+        """Automated ETL adjustment in the Core thread; job from etl_autoadjust_gui.SetupDialog plus 'abort'
+        (threading.Event). Restores the microscope state and emits sig_etl_autoadjust_done(result)."""
+        from .utils.etl_autoadjust import CoreRig, run_with_restore
+        result = run_with_restore(CoreRig(self), job, self.sig_etl_autoadjust_progress.emit, job.get('abort'))
+        self.sig_etl_autoadjust_done.emit(result)
+
     @QtCore.pyqtSlot(dict)
     def apply_channel_f_position(self, proposal):
         """Move F to a channel settings F position the user has explicitly approved.
@@ -723,7 +734,7 @@ class mesoSPIM_Core(QtCore.QObject):
         """
         if wait_until_done:
             #self.sig_move_absolute_and_wait_until_done.emit(sdict) # THIS was running in MainWindow thread, very stubbornly, unless changed to direct call. Otherwise it was causing a lot of synchronization problems.
-            self.serial_worker.move_absolute(sdict, wait_until_done=True, use_internal_position=use_internal_position)
+            return self.serial_worker.move_absolute(sdict, wait_until_done=True, use_internal_position=use_internal_position)
         else:
             self.sig_move_absolute.emit(sdict)
 

@@ -33,6 +33,7 @@ from .utils.stage_limits import limit_status
 from .utils.utility_functions import log_cpu_core, fit_window_to_screen, move_window_into_screen, convert_seconds_to_string
 from .utils.config_loader import check_zoom_keys, is_demo, retired_writer_warnings
 from .utils.channel_settings import channel_f_offer_key
+from .utils.etl_autoadjust_gui import EtlAutoadjust
 
 logger = logging.getLogger(__name__)
 
@@ -204,6 +205,11 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
         self._last_snap_prefix = ''
 
         self.sig_move_absolute.connect(self.core.move_absolute, type=QtCore.Qt.QueuedConnection)
+
+        # Automated ETL adjustment: Utils menu, and offered at startup once the zoom reached its initial position
+        self.etl_autoadjust = EtlAutoadjust(self)
+        if self.cfg.startup.get('etl_autoadjust_prompt', False):
+            self.core.sig_zoom_in_progress.connect(self._offer_etl_autoadjust_at_startup)
         # Set stages, revolver, filter to initialization positions defined in the config file:
         #self.sig_move_to_ini_position.connect(self.core.move_to_initial_positions, type=QtCore.Qt.QueuedConnection)
 
@@ -238,6 +244,11 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
         """
         logger.info(f"Config format: {getattr(self.cfg, 'config_format', 1)}")
         check_zoom_keys(self.cfg)
+        if 'etl_autoadjust_prompt' not in self.cfg.startup:
+            msg = ("WARNING: config file: startup['etl_autoadjust_prompt'] (True, False) is missing. Default is False: "
+                   "no automated ETL adjustment offered at startup (still available in the Utils menu).")
+            logger.warning(msg)
+            print(msg)
         for warning in retired_writer_warnings(self.cfg):
             print(warning)
         gen_msg = "You are using outdated config file, check project github with the most recent template (demo_config.py):"
@@ -553,6 +564,11 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
         self.actionTiff_To_OmeZarr = QtWidgets.QAction("Convert TIFF stacks to OME-Zarr", self)
         self.menuUtils.addAction(self.actionTiff_To_OmeZarr)
         self.actionTiff_To_OmeZarr.triggered.connect(self.launch_tiff_to_omezarr_window)
+
+        # Automated ETL adjustment (static beam, Y at the unload position)
+        self.actionEtl_Autoadjust = QtWidgets.QAction("Automated ETL adjustment...", self)
+        self.menuUtils.addAction(self.actionEtl_Autoadjust)
+        self.actionEtl_Autoadjust.triggered.connect(lambda: self.etl_autoadjust.start())
 
         # Add beam profile analysis to Utils menu
         self.actionBeam_Profile = QtWidgets.QAction("Analyse Beam Profile (snap of a static beam)", self)
@@ -1307,6 +1323,14 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.critical(self, title, f"Failed to launch {title} tool:\n{e}")
             return
         self._utils_tool_processes.append(proc)
+
+    @QtCore.pyqtSlot(bool)
+    def _offer_etl_autoadjust_at_startup(self, zoom_in_progress):
+        """Once, after the initial zoom change: offer the automated ETL adjustment (startup['etl_autoadjust_prompt'])."""
+        if zoom_in_progress:
+            return
+        self.core.sig_zoom_in_progress.disconnect(self._offer_etl_autoadjust_at_startup)
+        self.etl_autoadjust.start(at_startup=True)
 
     @QtCore.pyqtSlot()
     def launch_beam_profile_window(self):
