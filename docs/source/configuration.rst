@@ -112,8 +112,8 @@ in the file-naming wizard.
             "../src/plugins",                # relative paths work
             "C:/a/different/plugin/location",
         ],
-       'first_image_writer': 'OME_Zarr_Writer',
-        # other options: 'H5_BDV_Writer', 'MP_OME_Zarr_Writer',
+       'first_image_writer': 'MP_OME_Zarr_Writer',
+        # other options: 'H5_BDV_Writer',
         #                'Tiff_Writer', 'Big_Tiff_Writer', 'RAW_Writer'
     }
 
@@ -129,7 +129,7 @@ named after the writer itself, for example:
 
 .. code-block:: python
 
-   OME_Zarr_Writer = {
+   MP_OME_Zarr_Writer = {
        'ome_version': '0.5',
        'generate_multiscales': True,
        'compression': 'zstd',
@@ -281,7 +281,7 @@ camera
 
 .. code-block:: python
 
-   camera = 'HamamatsuOrca'   # 'DemoCamera', 'HamamatsuOrca', or 'Photometrics'
+   camera = 'HamamatsuOrca'   # 'DemoCamera', 'HamamatsuOrca', 'Photometrics', or 'PCO'
 
    # Example — Hamamatsu Orca Flash 4.0 V2/V3
    camera_parameters = {
@@ -304,6 +304,80 @@ camera
    binning_dict = {'1x1': (1, 1), '2x2': (2, 2), '4x4': (4, 4)}
 
 For Photometrics camera parameter examples, see ``demo_config.py``.
+
+PCO pco.edge cameras run in lightsheet (CMOS line timing) mode. The rolling shutter
+reads one line per ``startup['camera_line_interval']``, from the top sensor row to the
+bottom, and each line is exposed for
+``round(camera_exposure_time / camera_line_interval)`` line times. Both values are set
+in ``startup`` only, like for the other cameras:
+
+.. code-block:: python
+
+   camera = 'PCO'
+
+   # Example — PCO pco.edge 4.2 bi (USB 3.1), Benchtop at 5x
+   camera_parameters = {
+       'x_pixels': 2048,
+       'y_pixels': 2048,
+       'x_pixel_size_in_microns': 6.5,
+       'y_pixel_size_in_microns': 6.5,
+       'subsampling': [1, 2, 4],
+       'binning': '1x1',                 # binning is not available in lightsheet mode
+       'trigger': 'external exposure start & software trigger',
+       'readout_direction': 'top bottom',  # 'inverse' is not supported by the pco.edge 4.2 bi USB
+       'series_buffer_frames': 64,       # recorder fifo; when full, the camera misses triggers
+   }
+
+   binning_dict = {'1x1': (1, 1)}
+
+   startup = {
+       # ...
+       'camera_exposure_time': 0.02,     # s; 169 line times = 19.94 ms
+       'camera_line_interval': 0.000118, # s; slit 169 lines = 220 um at 5x
+   }
+
+Mount the camera so that its readout (sensor vertical) axis is parallel to the
+light-sheet propagation, with the top sensor row where the ETL sweep starts. The
+camera window shows frames transposed, so the beam then runs horizontally on screen
+and the rolling shutter moves left to right. See the notes in
+``config/examples/hardware/config_benchtop-cDAQ-ASI-PCOedge42bi_hw.py`` for a
+live-mode check of the orientation.
+
+**Known artifact: bright first sensor row in lightsheet mode.** On the pco.edge 4.2 bi
+we tested (USB, serial 18500172), the first sensor row reads far above the rest of the
+image in lightsheet mode, also with the laser off and the detection path covered. In
+the camera window it shows as a bright column at the left edge. Dark frames
+(``line time`` 0.118 ms, 169 lines exposure; median counts):
+
+.. list-table::
+   :header-rows: 1
+
+   * - Mode
+     - Image
+     - Row 0
+     - Row 1
+     - Row 2
+     - Row 3
+     - Row 2047
+   * - Normal rolling shutter, 20 ms
+     - 103
+     - 112
+     - 109
+     - 109
+     - 109
+     - 110
+   * - Lightsheet mode
+     - 179
+     - 469
+     - 316
+     - 279
+     - 257
+     - 297
+
+It does not come from stray light, the timestamp (off) or a defective row (normal
+mode is clean). The cause is not known, and it may be specific to this camera unit.
+The excess is the same in every frame, so dark-frame subtraction (dark frames taken in
+lightsheet mode) removes it. The driver does not correct it.
 
 microscope_parameters
 ~~~~~~~~~~~~~~~~~~~~~
@@ -355,6 +429,49 @@ refer to the extensive comments and examples directly in ``demo_config.py``
 and the
 `mesoSPIM hardware wiki <https://github.com/mesoSPIM/mesoSPIM-hardware-documentation/wiki/mesoSPIM_configuration_file>`_.
 
+The channel settings file (``startup['ETL_cfg_file']``, formerly the ETL config
+file) can also store absolute F positions per laser and zoom (see
+:doc:`user_guide`, *Channel settings*).  Whether they are used is set by:
+
+.. code-block:: python
+
+   startup = {
+       ...
+       'ETL_cfg_file' : 'config/etl_parameters/channel-parameters.csv',
+       'load_f_from_channel_file' : False,  # True: offer stored F positions for confirmation
+       ...
+   }
+
+``False`` (also when the key is missing) ignores stored F positions.  ``True``
+offers a move to the stored F after a laser, zoom or file change, in a
+confirmation dialog; F never moves without the user's OK.  The setting can be
+changed at runtime with the **Load F positions** checkbox on the ETL tab.
+
+**Soft stage limits.** ``stage_parameters['<axis>_min']`` / ``['<axis>_max']``
+(``x``, ``y``, ``z``, ``f``, ``theta``; physical stage coordinates, not affected
+by ZERO) are enforced in software for every stage type:
+
+.. code-block:: python
+
+   stage_parameters = {
+       ...
+       'x_max' : 25000,
+       'x_min' : -25000,
+       ...
+       'limit_guard_um': 10,  # optional, default 10: gap kept to a limit by a shortened button move
+   }
+
+* Move buttons: a step that would cross a limit is shortened to stop
+  ``limit_guard_um`` inside it (θ: at the limit); the status bar says so.  Fast
+  repeated clicks are checked against where the axis is heading, not the last
+  polled position.
+* Moves to an absolute position, acquisition steps and scripts are never
+  shortened: a move outside the limits is refused, and a running acquisition
+  stops with an error.
+* An acquisition list with any X, Y, Z start/end, F start/end or rotation
+  outside the limits does not start; the warning lists row, value and limit.
+* Every refusal is logged as a WARNING.
+
 Mandatory dictionaries (v1.20+)
 -------------------------------
 
@@ -365,7 +482,6 @@ if the corresponding feature is not used:
 
    plugins = {}
    H5_BDV_Writer = {}
-   OME_Zarr_Writer = {}
    MP_OME_Zarr_Writer = {}
 
 Check the ``demo_config.py`` for the latest required keys.

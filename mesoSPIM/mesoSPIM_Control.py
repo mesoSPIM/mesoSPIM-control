@@ -15,6 +15,11 @@ import glob
 import os
 import sys
 from PyQt5 import QtWidgets, QtCore
+try:  # QtWebEngine must be imported before QApplication exists, after AA_ShareOpenGLContexts; used by the ASLM simulator window
+    QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_ShareOpenGLContexts, True)
+    from PyQt5 import QtWebEngineWidgets  # noqa: F401
+except ImportError:
+    pass  # ponytail: duplicates PR #117's mesoSPIM_DataViewer.prepare_qt(); drop this block once #117 is merged
 import qdarkstyle
 package_directory = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(
@@ -83,7 +88,9 @@ def get_parser():
 
 def dark_mode_check(cfg, app):
     if (hasattr(cfg, 'dark_mode') and cfg.dark_mode) or (hasattr(cfg, 'ui_options') and cfg.ui_options['dark_mode']):
-        app.setStyleSheet(qdarkstyle.load_stylesheet(qt_api='pyqt5'))
+        # checked boxes highlighted: qdarkstyle's checked indicator is hard to see
+        app.setStyleSheet(qdarkstyle.load_stylesheet(qt_api='pyqt5') +
+                          'QCheckBox:checked { color: #e8f1f8; background-color: #2f5f86; font-weight: bold }')
 
 
 def get_logger(cfg, package_directory):

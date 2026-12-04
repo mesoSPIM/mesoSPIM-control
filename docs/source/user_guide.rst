@@ -45,8 +45,8 @@ Main window
    Main window (Movement tab): menu bar, mode tabs, stage controls, position
    read-out, illumination controls, and acquisition/progress controls.
 
-The tabs, from left to right: **Movement**, **ETL**, **Parameters**,
-**Alignment**, **Timelapse** (see :doc:`timelapse`), **Scripting**,
+The tabs, from left to right: **Movement**, **ETL**, **Waveforms**,
+**Other** (alignment modes, contrast window, snap directory, display subsampling), **Timelapse** (see :doc:`timelapse`), **Scripting**,
 **Remote Control** (see :doc:`remote_control/index`) and **AI Assistant**
 (see :doc:`ai_assistant/index`). The position read-out, the Controls box and
 the Live / Snap / Run / STOP buttons below the tabs stay visible on every tab,
@@ -59,6 +59,14 @@ The ``X / Y / Z / F / θ`` buttons move the corresponding axis by the step
 size shown in the adjacent spin box.  Button polarity and step-motion delays
 are configurable in the :doc:`configuration` file (``flip_XYZFT_button_polarity``,
 ``button_sleep_ms_xyzft``).
+
+**Soft limits.** The stage limits from the config (``x_min``, ``x_max`` …, see
+:doc:`configuration`) are kept for every stage type.  A step that would cross a
+limit stops just inside it, with a message in the status bar.  A position
+read-out turns **amber** when that axis is within one step of a limit (its
+tooltip shows the limits and the physical position), and the arrow pointing at a
+limit is greyed out once the axis has reached it.  Acquisition lists with
+positions outside the limits do not start.
 
 .. note::
 
@@ -73,6 +81,130 @@ Shutter and laser selection
   arms.
 * Select the active **laser** from the wavelength drop-down.  Only lasers
   listed in ``laserdict`` will appear.
+
+Waveform viewer (Waveforms tab)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+**Show waveforms** opens a window with the output waveforms of one sweep on a
+common time axis (0 to the sweep time, in ms): galvos L/R, ETLs L/R, the active
+laser, the camera trigger and, for ASI or mixed stages, the stage trigger.  The
+plots share the time axis, so zooming into one zooms all.  While the window is
+open it refreshes twice a second, so changes on the Waveforms and ETL tabs show
+up right away.  It only displays the current waveforms; nothing is sent to the
+hardware.  The arm not selected by the shutter setting is shown flat at its
+offset, as it is output.
+
+Channel settings (ETL tab)
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The **channel settings file** (formerly *ETL config file*, ``startup['ETL_cfg_file']``)
+stores, for every laser line and zoom (magnification), the ETL offsets and
+amplitudes and, optionally, the **absolute focus (F) position**.  It is a
+semicolon-separated CSV file:
+
+.. code-block:: text
+
+   Objective;Wavelength;Zoom;ETL-Left-Offset;ETL-Left-Amp;ETL-Right-Offset;ETL-Right-Amp;F-Absolute-um
+   1x;488 nm;2x;2.31;0.70;2.36;0.65;5012.5
+   1x;561 nm;2x;2.29;0.71;2.35;0.64;
+
+* **Choose channel settings file** loads a file.  Old ETL files without the
+  ``F-Absolute-um`` column load unchanged; an empty cell means "no F stored".
+* **Save channel settings** writes the ETL parameters *and the current F
+  position* of the current laser and zoom.  Old files get the F column on the
+  first save.
+* F is stored in **physical stage coordinates** (not affected by zeroing F),
+  so stored positions stay valid after the F axis is zeroed.
+
+**Load F positions** checkbox (default from ``startup['load_f_from_channel_file']``,
+off if not set): when ticked, every time the channel settings are loaded
+(laser, zoom or file change), the stored F of that channel is checked:
+
+* missing F, F more than **500 µm** away from the current F, or F outside the
+  stage limits: a warning is shown and logged, and **F does not move**;
+* otherwise a dialog asks *Move focus (F)?* with the current and stored F and
+  the distance.  F moves only if you click **Yes** (No is the default).  The
+  checks are repeated just before the move; if laser, zoom, file or F changed
+  meanwhile, or the microscope started an acquisition, F does not move.
+  The same offer (same channel, file, stored and current F) is not asked twice
+  in a row; choosing a file or toggling the checkbox asks again.
+
+The demo configs use ``config/etl_parameters/channel-parameters.csv``, which
+has F positions for all demo lasers and zooms near the demo start F (5000 µm).
+
+Stored F positions are never used during acquisitions, previews, scripts or
+tiling: acquisition rows keep their own F values.  When the checkbox is off,
+F values in channel settings files are ignored.
+
+
+Automated ETL adjustment
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+**Utils → Automated ETL adjustment...** (also the **Auto-adjust ETLs...** button in the
+**ETL tuning** group) finds the ETL offset and amplitude of both
+arms, and the focus (F), for the selected lasers and zooms, from images of the static
+beam in the empty immersion chamber.  With ``startup['etl_autoadjust_prompt'] = True``
+it is also offered at startup, once the zoom reached its initial position (missing
+in the config: ``False``, with a console warning).
+
+Before starting: the immersion chamber must be in place and filled with medium that
+scatters the light, and the lasers will be switched on (laser safety).  The sample
+stage moves in Y to ``stage_parameters['y_unload_position']``.
+
+For each zoom, then each arm (Left, Right), then each laser:
+
+1. filter set to the selected one (default *Empty*), galvo amplitude 0, ETL
+   amplitude 0, laser intensity 20 % (halved while the image saturates).  The beam
+   must then be visible in the image, at the current F, the stored F or within
+   ±0.5 and ±1 mm of it.  If it is not, the run stops, nothing is saved, and
+   control goes back to the main window with the microscope as it is (Y unloaded,
+   galvo parked, laser and filter set).  A window lists what to check: the laser
+   is on, the laser shutters are open, the immersion chamber is in the correct
+   position (the light sheet in its centre), and the detection is focused near
+   the beam (use **Live** and the F buttons on the Movement tab).  When the beam is
+   visible, stop Live and press **Repeat ETL optimization** (it starts at the
+   current F); **Abort** restores the settings from before the run.  No beam
+   visible, no optimization.  The camera window (e.g. **Adjust levels**) stays
+   usable during the run;
+2. **offset**, at the stored F of the channel (or the current F): the waist
+   position (vertex of the FWHM² parabola along the beam, also when it lies
+   outside the image, and independent of the focus) is linear in the ETL offset:
+   the stored (or current) offset, one 0.25 V away, then the offset that puts the
+   waist in the middle by a line fit (2–5 images, range 1–4 V).  If the beam is
+   not visible at the start F, it is focused first;
+3. **focus**, on the centred waist: smallest beam FWHM within ±2 mm of the start
+   F.  FWHM² is a parabola in F, so: the start F and ±250 µm, then the vertex of
+   the parabola through the best point and its neighbours, measured, until it
+   stops moving; last, a least-squares parabola with two points where FWHM² has
+   doubled (6–8 images).  No clear minimum inside the range (or outside the stage
+   F limits): abort;
+4. **amplitude**: the curvature of FWHM² along the beam is a parabola in the ETL
+   amplitude, zero for a uniform "needle" (the waist follows the rolling shutter).
+   From amplitude 0 (the last offset image), the stored (or current) amplitude and
+   half of it, the vertex of the parabola, measured, until it stops moving
+   (2–5 images, range 0–1 V).  Pass: max/min FWHM along the beam ≤ 1.1, measured
+   over at least 80 % of the field of view.
+
+ETL voltages never leave 0–5 V (offset ± amplitude).  Each setting is measured on
+the median of 3 snaps with the processor chain bypassed, using the Beam Profile
+tool's fit (Gaussian per column bin, outlier rejection), so dust and scatter spots
+do not bias it.
+
+If any channel fails, the run stops and **nothing is saved**.  Otherwise the ETL
+values, and the F found with the Left arm, are written to the current channel
+settings file (other rows unchanged); a Left/Right F difference above 20 µm is
+reported as a warning (light sheets not coplanar?).  In both cases Y, F, zoom,
+filter, shutter, laser, intensity, galvo and ETL settings are restored, and a report
+shows, for the Left arm (left column) and the Right arm (right column), from top to
+bottom: the best focus, the ETL offset and the ETL amplitude searches, and the
+optimized beam FWHM along its axis (left to right of the image), one line per zoom
+and laser, with a table of the results.  **Save as PNG** saves it; **Repeat ETL adjustment** runs it
+again, e.g. after fixing the hardware.  **Abort** stops at the next image.
+
+The search ranges, steps and thresholds are constants at the top of
+``mesoSPIM/src/utils/etl_autoadjust.py``.  In demo mode, the demo camera shows a
+simulated static beam whenever the galvo amplitude is 0, so the whole routine runs
+without hardware.
 
 
 Camera window
@@ -193,6 +325,17 @@ The Main window menu bar also has:
   :doc:`Field Curvature & Chromatic Shift <field_curvature>` tool for
   measuring field flatness and axial chromatic aberration from z-stacks of a
   Ronchi grating.
+* **Utils → Automated ETL adjustment...** — see `Automated ETL adjustment`_ above.
+* **Utils → Analyse Beam Profile** — opens the last acquired TIFF stack or a
+  chosen/dropped TIFF of a static beam (ETL and galvo not scanning, beam running
+  horizontally) and reports the effective illumination NA, the waist FWHM and the
+  beam length (range where the FWHM stays below sqrt2 x the waist FWHM). The pixel
+  size is camera pixel / magnification, prefilled from the configuration and zoom.
+  Drag vertically on the image (or set the row range) to crop to the stripe around
+  the beam, keeping some background above and below it. Saturated images are
+  flagged. Assumes a Gaussian beam with the detection focused on it; waist and
+  length include the detection blur, so they are upper bounds. Standalone:
+  ``python mesoSPIM/src/utils/beam_profile_gui_qt.py``.
 
 Running an acquisition
 ~~~~~~~~~~~~~~~~~~~~~~

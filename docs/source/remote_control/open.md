@@ -29,7 +29,7 @@ Claude Haiku 5.5, and the real-Qt tests.
   calls add about 2,900 tokens of tool definitions to every request (`set_display` about 1,000);
   in the tab the meter read about 21,000 tokens per request. On Anthropic models the tools are
   cached. Keeping the display, picture and analysis calls to TCP and MCP would leave about 900.
-- **The laser pulse's max amplitude** can now be set remotely, as in the Parameters tab, but
+- **The laser pulse's max amplitude** can now be set remotely, as in the Waveforms tab, but
   waveform generation does not apply it (it never has): applying it is a separate change to Core.
 
 ## Found, not fixed (outside this change)

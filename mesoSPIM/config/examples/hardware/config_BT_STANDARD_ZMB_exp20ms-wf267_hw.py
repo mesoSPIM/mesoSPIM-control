@@ -40,7 +40,7 @@ plugins = {
         "../src/plugins/ImageWriters",         # Ignored if it does not exits (use '/')
         "C:/a/different/plugin/location",  # Ignored if it does not exits (use '/')
     ],
-    'first_image_writer': 'MP_OME_Zarr_Writer', # 'H5_BDV_Writer', 'OME_Zarr_Writer', 'MP_OME_Zarr_Writer', 'Tiff_Writer', 'Big_Tiff_Writer', 'RAW_Writer'
+    'first_image_writer': 'MP_OME_Zarr_Writer', # 'H5_BDV_Writer', 'MP_OME_Zarr_Writer', 'Tiff_Writer', 'Big_Tiff_Writer', 'RAW_Writer'
 }
 
 ui_options = {'dark_mode' : True, # Dark mode: Renders the UI dark if enabled
@@ -49,9 +49,9 @@ ui_options = {'dark_mode' : True, # Dark mode: Renders the UI dark if enabled
               'enable_z_buttons' : True,
               'enable_f_buttons' : True,
               'enable_rotation_buttons' : True,
-              'enable_loading_buttons' : False,
+              'enable_loading_buttons' : True,
               'flip_XYZFT_button_polarity': (True, True, False, False, False), # flip the polarity of the stage buttons (X, Y, Z, F, Theta)
-              'button_sleep_ms_xyzft' : (300, 300, 300, 0, 0), # step-motion buttons disabled for N ms after click. Prevents stage overshooting outside of safe limits, for slow stages.
+              'button_sleep_ms_xyzft' : (300, 400, 300, 0, 0), # step-motion buttons disabled for N ms after click. Prevents stage overshooting outside of safe limits, for slow stages.
               'usb_webcam_ID': 0, # open USB web-camera (if available): 0 (first cam), 1 (second cam), ...
               'flip_auto_LR_illumination': False, # flip the polarity of the "Auto L/R illumination" button in Acquisition Manager
                }
@@ -174,8 +174,8 @@ Mixed stage types: 'stage_type' : 'PI_rot_and_Galil_xyzf', 'GalilStage', 'PI_f_r
 '''
 
 stage_parameters = {'stage_type' : 'TigerASI', # 'DemoStage', 'PI', 'TigerASI' or other configs, see above.
-                    'y_load_position': 10000,
-                    'y_unload_position': 0,
+                    'y_load_position': 16000,
+                    'y_unload_position': 1000,
                     'x_center_position': -3377,
                     'z_center_position': 0,
                     'x_max' : 26000,
@@ -189,29 +189,6 @@ stage_parameters = {'stage_type' : 'TigerASI', # 'DemoStage', 'PI', 'TigerASI' o
                     'theta_max' : 999,
                     'theta_min' : -999,
                     }
-'''
-Depending on the stage hardware, further dictionaries define further details of the stage configuration
-
-For a standard mesoSPIM V4 with PI stages, the following pi_parameters are necessary (replace the
-serialnumber with the one of your controller):
-'''
-'''
-pi_parameters = {'controllername' : 'C-884',
-                 'stages' : ('M-605.2DD','L-406.40DG10','M-112K033','M-116.DG','M-112K033','NOSTAGE'), # M-605.2DD, M-112K033
-                 'refmode' : ('FRF',),
-                 'serialnum' : ('119046748'),
-                 }
-'''
-
-'''
-For a standard mesoSPIM V5 with PI stages, the following pi_parameters are necessary (replace the
-serialnumber with the one of your controller):
-
-pi_parameters = {'controllername' : 'C-884',
-                 'stages' : ('L-509.20DG10','L-509.40DG10','L-509.20DG10','M-060.DG','M-406.4PD','NOSTAGE'),
-                 'refmode' : ('FRF',),
-                 'serialnum' : ('118015799'),
-'''
 
 '''
 For a benchtop mesoSPIM with an ASI Tiger controller, the following parameters are necessary.
@@ -252,7 +229,7 @@ For ZWO EFW Mini 5-slot wheel: positions 0, 1, .. 4.
 '''
 
 filterdict = {'Empty' : 0, # Every config should contain this
-              '405-488-561-640-Quadrupleblock' : 1,
+              '405-488-561-640-Quad' : 1,
               '488LB RazorEdge': 2,
               '520/35 BrightLine': 3,
               '595/31 BrightLine': 4,
@@ -280,7 +257,7 @@ zoomdict = {'2x' : 4,
             '5x' : 6,
             '7.5x' : 7,
             '10x' : 8,
-            '20x' : 9,
+            '20x(t25)' : 9,
             }
 '''
 Pixelsize in micron
@@ -289,7 +266,7 @@ pixelsize = {'2x' : 4.25/2,
             '5x' : 4.25/5,
             '7.5x' : 4.25/7.5,
             '10x' : 4.25/10,
-            '20x' : 4.25/20,
+            '20x(t25)' : 4.25/20,
             }
 
 '''
@@ -340,29 +317,17 @@ is finalized in the background. On systems with slow IO, data can accumulate in 
 Slow IO can be improved by using bigger chunks. If bigger chunks do not help, use async_finalize: False 
 to make mesoSPSIM pause after each tile acquisition until the multiscale is finished generating. 
 '''
-OME_Zarr_Writer = {
-    'ome_version': '0.4', # 0.4 (zarr v2), 0.5 (zarr v3, sharding supported)
-    'generate_multiscales': True, #True, False. False: only the primary data is saved. True: multiscale data is generated
-    'compression': 'zstd', # None, 'zstd', 'lz4'
-    'compression_level': 5, # 1-9
-    'shards': (64,6000,6000), # None or Tuple specifying max shard size. (axes: z,y,x), ignored if ome_version "0.4"
-    'base_chunks': (128,5056//4,2960//2), # Tuple specifying starting chunk size (multiscale level 0). Bigger chunks, less files (axes: z,y,x). Here, optimized for fewer files.
-    'target_chunks': (128,5056//4,2960//2), # Tuple specifying ending chunk size (multiscale highest level). Bigger chunks, less files (axes: z,y,x). Here, optimized for fewer files.
-    'async_finalize': False, # True, False
-    'write_big_stitcher_xml': True, # BigStitcher XML file for compatibiliyt ('ome_version': '0.4')
-    'flip_xyz': (True, True, False), # match BigStitcher coordinates to mesoSPIM axes.
-    'transpose_xy' : False, # True for Hamamatsu, False for Photometrix, possibly due to different coordinate systems.
-    }
 
+'''Sharded OME-Zarr v0.5 at 12 FPS (benchmarked 2026-10-01).'''
 MP_OME_Zarr_Writer = {
-    'ome_version': '0.4',  # 0.4 (zarr v2), 0.5 (zarr v3, sharding supported)
+    'ome_version': '0.5',  # 0.4 (zarr v2), 0.5 (zarr v3, sharding supported)
     'generate_multiscales': True, # True, False. False: only the primary data is saved. True: multiscale data is generated
     'compression': 'zstd',  # None, 'zstd', 'lz4'
-    'compression_level': 5,  # 1-9
+    'compression_level': 1,  # 1-9
     'shards': (64, 6000, 6000),  # None or Tuple specifying max shard size. (axes: z,y,x), ignored if ome_version "0.4"
-    'base_chunks': (128, 5056//4, 2960//2),
+    'base_chunks': (64, 5056//4, 2960//2),
     # Tuple specifying starting chunk size (multiscale level 0). Bigger chunks, less files (axes: z,y,x)
-    'target_chunks': (128, 5056//4, 2960//2),
+    'target_chunks': (64, 64, 64),
     # Tuple specifying ending chunk size (multiscale highest level). Bigger chunks, less files (axes: z,y,x)
     'async_finalize': True,  # True, False
 
@@ -421,12 +386,12 @@ startup = {
 'etl_r_ramp_falling_%' : 85,
 'etl_r_amplitude' : 0.65,
 'etl_r_offset' : 2.36,
-'galvo_l_frequency' : 99.9,
+'galvo_l_frequency' : 100, # 4 half-periods per 20 ms exposure exactly; 99.9 Hz left a thin 75%-dose band
 'galvo_l_amplitude' : 0.83, #0.8V at 5x
 'galvo_l_offset' : 0.20,
 'galvo_l_duty_cycle' : 50,
 'galvo_l_phase' : np.pi/7,
-'galvo_r_frequency' : 99.9,
+'galvo_r_frequency' : 100,
 'galvo_r_amplitude' : 0.83, #0.8V at 5x
 'galvo_r_offset' : -0.32,
 'galvo_r_duty_cycle' : 50,

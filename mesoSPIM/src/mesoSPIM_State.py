@@ -41,10 +41,12 @@ class mesoSPIM_StateSingleton(QObject):
                         'selected_row': -2,
                         'samplerate' : 100000,
                         'sweeptime' : 0.2,
-                        'position' : {'x_pos':0,'y_pos':0,'z_pos':0,'f_pos':0,'theta_pos':0}, # relative position, including user-specified offset
+                        'position' : {'x_pos':0,'y_pos':0,'z_pos':0,'f_pos':0,'theta_pos':0}, # user-visible position: equals position_absolute (ZERO only adds relative read-outs)
                         'position_absolute' : {'x_pos':0,'y_pos':0,'z_pos':0,'f_pos':0,'theta_pos':0}, 
+                        'position_reference' : {}, # ZERO buttons: {axis: absolute position at zeroing}, display only (relative read-outs)
                         'ttl_movement_enabled_during_acq' : False,
-                        'ETL_cfg_file' : 'config/etl_parameters/ETL-parameters.csv',
+                        'ETL_cfg_file' : 'config/etl_parameters/channel-parameters.csv',
+                        'load_f_from_channel_file' : False, # offer F positions stored in the channel settings (ETL) file; config: startup['load_f_from_channel_file']
                         'filename' : 'file.tif',
                         'folder' : 'tmp',
                         'snap_folder' : 'tmp',
@@ -55,6 +57,7 @@ class mesoSPIM_StateSingleton(QObject):
                         'laser' : '488 nm',
                         'max_laser_voltage':1,
                         'intensity' : 10,
+                        'laser_hold_on' : False, # Live only: laser continuously on (no blanking/pulsing), for alignment and power measurement
                         'shutterstate':False, # Is the shutter open or not?
                         'shutterconfig':'Right', # Can be "Left", "Right","Both","Interleaved"
                         'laser_interleaving':False,

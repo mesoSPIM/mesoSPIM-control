@@ -15,7 +15,7 @@ from PyQt5 import QtCore
 from .utils.acquisitions import AcquisitionList, Acquisition
 from .utils.utility_functions import write_line, gb_size_of_array_shape, replace_with_underscores, log_cpu_core, timed
 from .plugins.ImageWriterApi import WriteRequest, WriteImage, FinalizeImage
-from .plugins.utils import get_image_writer_from_name, get_image_writer_class_from_name
+from .plugins.utils import get_image_writer_from_name, get_image_writer_class_from_name, resolve_image_writer_name
 
 class mesoSPIM_ImageWriter(QtCore.QObject):
     """Image and metadata writer that runs in its own high-priority QThread.
@@ -52,6 +52,8 @@ class mesoSPIM_ImageWriter(QtCore.QObject):
 
         self.file_extension = ''
         self.active_processor_metadata = []
+        self.last_snap_path = None  # last snap TIFF written this session, and the zoom it was taken at
+        self.last_snap_zoom = None
         self.check_versions()
 
     def _get_enabled_processor_metadata(self):
@@ -145,7 +147,7 @@ class mesoSPIM_ImageWriter(QtCore.QObject):
             self.frame_queue.clear()
 
         if acq == acq_list[0]:
-            self.writer_name = acq['image_writer_plugin']
+            self.writer_name = resolve_image_writer_name(acq['image_writer_plugin'])
             self.writer = get_image_writer_class_from_name(self.writer_name)() # Get and init () the writer class
 
         self.active_processor_metadata = self._get_enabled_processor_metadata()
@@ -366,7 +368,15 @@ class mesoSPIM_ImageWriter(QtCore.QObject):
             logger.error(f'{e}')
 
         # Place holder prior to image processing plugins
-        if acq['processing'] == 'MAX':
+        if acq['processing'] == 'MAX' and self.mip_image is None:  # no frames written (e.g. Stop before launch)
+            logger.warning(f'No max projection saved for {self.path}: no frames were written')
+            try:
+                self.tiff_mip_writer.close()
+                if os.path.exists(self.MIP_path):
+                    os.remove(self.MIP_path)  # empty file, no image in it
+            except Exception as e:
+                logger.error(f'{e}')
+        elif acq['processing'] == 'MAX':
             try:
                 px_size_um = self.cfg.pixelsize[acq['zoom']]
                 self.tiff_mip_writer.write(self.mip_image.T[::-1], # Transform image before saving
@@ -395,6 +405,7 @@ class mesoSPIM_ImageWriter(QtCore.QObject):
             tifffile.imsave(path, image, photometric='minisblack',
                             imagej=True, resolution=xy_res,
                             metadata={'unit': 'um'})
+            self.last_snap_path, self.last_snap_zoom = path, self.state['zoom']
             self.write_snap_metadata(path)
         except Exception as e:
             logger.error(f"{e}")

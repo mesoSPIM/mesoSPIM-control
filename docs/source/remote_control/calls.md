@@ -140,7 +140,7 @@ under the busy gate; the toggles and the optimizer are carried out by the window
 | `set_alignment_toggles` | The ETL tab's AmpL=0, AmpR=0 and Freeze galvos. |
 | `optimize` | Run the optimizer (AUTO Focus, Launch Optimizer) over focus or an ETL, within a region of interest. |
 | `finish_optimization` | Accept or discard the optimizer's result. |
-| `save_parameters_to_config` | Save the Parameters tab into the config file, as Save config file does. |
+| `save_parameters_to_config` | Save the Waveforms tab into the config file, as Save config file does. |
 | `auto_illumination` | Light each tile from the left or right by its X position, as Auto L/R illumination does. |
 
 ## Analyse image files

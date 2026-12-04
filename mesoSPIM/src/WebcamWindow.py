@@ -22,6 +22,14 @@ from .utils.utility_functions import fit_window_to_screen
 GUI_DIRECTORY = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'gui')
 
 
+def qt_message_handler(mode, context, message):
+    """Print Qt messages as Qt does, minus the DirectShow 'Unsupported media type:' warnings.
+    Qt 5.15 prints one per webcam format it skips (e.g. YUY2/MJPG); harmless, supported formats are still used.
+    They are plain qWarning()s in the 'default' category, so a logging filter rule cannot target them."""
+    if not message.startswith('Unsupported media type:'):
+        sys.stderr.write(message + '\n')
+
+
 class WebcamWindow(QtWidgets.QWidget):
     sig_state_request = QtCore.pyqtSignal(dict)
     sig_move_absolute = QtCore.pyqtSignal(dict)
@@ -40,6 +48,7 @@ class WebcamWindow(QtWidgets.QWidget):
             print("Webcam ID is None, cannot start capture")
 
     def start_capture(self):
+        QtCore.qInstallMessageHandler(qt_message_handler)
         webcams = QCameraInfo.availableCameras()
         print(f"Webcams found: {len(webcams)}")
         if len(webcams) > 0:
