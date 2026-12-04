@@ -33,7 +33,7 @@ dependencies = [
     "zarr==3.1.3",
     "scikit-learn>=1.8.0",
     "typer>=0.25.0",
-    # The web view for PyQt5, which the Data viewer window (View > Open Data Viewer) draws in.
+    # The web view for PyQt5, which the Volume Viewer window (View > Open Volume Viewer) draws in.
     # PyQt5 does not include it, so it is listed here to be installed with everything else.
     "PyQtWebEngine==5.15.7"
 ]

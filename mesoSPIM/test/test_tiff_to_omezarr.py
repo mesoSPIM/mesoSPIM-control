@@ -57,6 +57,11 @@ def test_mesospim_tiles_and_channels(tmp_path):
         assert len([k for k in g.array_keys()]) == 3
         assert _scale(g, 0) == [5.0, 0.85, 0.85]
         assert g['0'].shards is not None
+        # Each store says which channel it holds, so a viewer can tell the channels apart.
+        channel = g.attrs.asdict()['ome']['omero']['channels']
+        window = {'min': 0, 'max': 65535, 'start': 0, 'end': 65535}   # nobody has chosen a contrast yet
+        assert channel == [{'label': '488', 'active': True, 'color': '00FF66', 'window': window}] if '488' in s.path else \
+            channel == [{'label': '561', 'active': True, 'color': 'FFBF1A', 'window': window}]
 
     root = ET.parse(out + '.xml').getroot()
     assert root.find('.//ImageLoader').get('zarr.version') == 'ZarrV3'

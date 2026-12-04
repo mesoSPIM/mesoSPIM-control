@@ -9,6 +9,7 @@ import time
 
 # Setup multiprocessing with 'spawn' method
 import multiprocessing as mp
+import queue
 from multiprocessing import shared_memory
 mp.set_start_method("spawn", force=True)
 
@@ -16,6 +17,10 @@ mp.set_start_method("spawn", force=True)
 # spawned process (importing zarr etc.) takes seconds; a stack shorter than that, or one
 # stopped right after it was prepared, finalizes before the child has attached.
 ATTACH_TIMEOUT_S = 120.0
+# How long write_frame() waits for a free place in the shared buffer before it looks
+# whether the writer process is still running. Waiting itself is normal: it is how a slow
+# disk slows the camera down instead of losing frames.
+WRITER_CHECK_S = 1.0
 
 
 def wait_for_writer_attach(proc, attached, timeout=ATTACH_TIMEOUT_S, poll=0.05) -> bool:
@@ -40,6 +45,7 @@ from mesoSPIM.src.plugins.ImageWriterApi import (
 
 # Install zarr via pip if needed
 from mesoSPIM.src.plugins.utils import install_and_import
+from mesoSPIM.src.utils.acquisitions import without_time_index
 install_and_import('zarr', version='3.1.3')
 import zarr
 
@@ -56,7 +62,7 @@ from plugins.support_files.ImageWriters.OmeZarrWriterMP.omezarr_writer import (
     Live3DPyramidWriter, plan_levels,
     compute_xy_only_levels, FlushPad,
     BloscCodec, BloscShuffle,
-    XmlWriter, omezarr_writer_worker, ZARR_TEMP_SUFFIX_LEN
+    XmlWriter, omezarr_writer_worker, channel_colour, ZARR_TEMP_SUFFIX_LEN
 )
 
 
@@ -136,6 +142,8 @@ class OMEZarrWriterMP(ImageWriter):
         self._free_q = None
         self._writer_proc = None
         self._writer_attached = None
+        # The writer process that was found dead while its stack was still being acquired.
+        self._lost_proc = None
         self.xml_writer = None
         self.req = None
         self._background_writers: list[tuple[mp.Process, str]] = []
@@ -261,6 +269,7 @@ class OMEZarrWriterMP(ImageWriter):
 
     def open(self, req: WriteRequest) -> None:
         assert self.compatible_suffix(req), f'URI suffix not compatible with {self.name()}'
+        assert req.origin_um is not None, 'the request does not say where the stack lies (origin_um)'
 
         #############################################################
         ####  Defaults, overridden by the config file / wizard  ###
@@ -351,7 +360,11 @@ class OMEZarrWriterMP(ImageWriter):
 
         xy_levels = compute_xy_only_levels(px_size_zyx)
         if generate_multiscales:
-            levels = plan_levels(Y, X, Z_EST, xy_levels, min_dim=64)
+            # Smaller copies are made until the next one would be narrower than 16 pixels:
+            # about 40 x 24 for a full camera frame. The smallest copy is what a viewer
+            # loads to show many tiles at once, and the one this used to stop at (near
+            # 158 x 93) is far more than a tile's few dozen screen pixels need.
+            levels = plan_levels(Y, X, Z_EST, xy_levels, min_dim=16)
         else:
             levels = 1
 
@@ -382,6 +395,8 @@ class OMEZarrWriterMP(ImageWriter):
         for i in range(ring_buffer_size):
             self._free_q.put(i)
 
+        laser = acq['laser'].removesuffix('nm').strip()  # the channel's name: '488 nm' -> '488'
+
         # --- Spawn writer process, which owns Live3DPyramidWriter ---
         writer_kwargs = dict(
             spec=spec,
@@ -395,8 +410,11 @@ class OMEZarrWriterMP(ImageWriter):
             shard_shape=shard_shape,
             flush_pad=FlushPad.DUPLICATE_LAST,
             async_close=False, # Force sync close to ensure all data is written before proceeding, sync not compatible with Multiprocess
-            translation=(acq['z_start'], acq['y_pos'], acq['x_pos']),
+            translation=tuple(req.origin_um),
             ome_version=ome_version,
+            # Each store holds one channel; its omero block says which one.
+            channel_label=laser,
+            channel_color=channel_colour(laser),
         )
 
         self._writer_attached = ctx.Event()
@@ -454,7 +472,9 @@ class OMEZarrWriterMP(ImageWriter):
 
         # Get a free slot (blocks if all slots are in use -> back-pressure)
         t0 = time.perf_counter()
-        slot = self._free_q.get()
+        slot = self._free_slot()
+        if slot is None:
+            return  # the writer process has died: this stack cannot be written any more
         wait_ms = (time.perf_counter() - t0) * 1000
 
         # Copy the frame into shared memory. The caller passes image.T[::-1], a
@@ -487,6 +507,67 @@ class OMEZarrWriterMP(ImageWriter):
                 frame.strides
             )
 
+    @property
+    def failure(self) -> Optional[str]:
+        """What to tell the operator while the stack being acquired is not being written.
+
+        None as long as all is well. It is a sentence once the writer process of this stack
+        has died, and it is None again when the next stack starts with a new process.
+        """
+        if self._lost_proc is None or self._lost_proc is not self._writer_proc:
+            return None
+        return ("NOT SAVING: the file-writing process stopped unexpectedly, "
+                "the rest of this stack is lost (see the log)")
+
+    def _free_slot(self) -> Optional[int]:
+        """A free place in the shared buffer, or None when the writer process has died.
+
+        The writer process hands a place back once it has taken the frame out of it. When
+        all places are taken the camera waits here, which is how a slow disk slows the
+        acquisition down instead of losing frames. A writer process that has died (the
+        disk is full, the folder has gone, it ran out of memory) never hands a place back.
+        Waiting for it without end froze the acquisition, and the Stop button with it. So
+        the wait is in steps, and between two steps the process is looked at. If it is
+        gone, the rest of the stack is dropped and the log says so, once.
+        """
+        proc = self._writer_proc
+        if self._lost_proc is not None and self._lost_proc is proc:
+            return None
+        while True:
+            try:
+                return self._free_q.get(timeout=WRITER_CHECK_S)
+            except queue.Empty:
+                if proc is None or proc.is_alive():
+                    continue
+            try:  # a place it gave back just before it ended
+                return self._free_q.get_nowait()
+            except queue.Empty:
+                pass
+            self._lost_proc = proc
+            logger.error("OME-Zarr writer process (pid=%s) ended unexpectedly with exitcode=%s while its stack "
+                         "was still being acquired. The frames from here on are dropped and %s is incomplete. "
+                         "The terminal shows the error the process ended with.",
+                         proc.pid, proc.exitcode, getattr(self, 'current_acquire_file_path', 'the stack'))
+            return None
+
+    def _ask_writer_to_finish(self) -> bool:
+        """Tell this stack's writer process that no more frames are coming.
+
+        Returns False when it could not be told because it has died. The queue has as many
+        places as the shared buffer. A dead process leaves it full, and an ordinary put()
+        would then wait forever, so this one also waits in steps and looks at the process.
+        """
+        work_q, proc = self._work_q, self._writer_proc
+        if work_q is None:
+            return False
+        while True:
+            try:
+                work_q.put(None, timeout=WRITER_CHECK_S)
+                return True
+            except queue.Full:
+                if proc is None or not proc.is_alive():
+                    return False
+
     def finalize(self, finalize_image: FinalizeImage) -> None:
 
         logger.info("MP finalize: ENTER")
@@ -494,8 +575,12 @@ class OMEZarrWriterMP(ImageWriter):
         if self._work_q is not None:
             try:
                 logger.info("MP finalize: sending work_q sentinel")
-                self._work_q.put(None)
-                logger.info("MP finalize: work_q sentinel sent")
+                if self._ask_writer_to_finish():
+                    logger.info("MP finalize: work_q sentinel sent")
+                else:
+                    logger.error("MP finalize: the writer process has ended already (exitcode=%s): %s is "
+                                 "incomplete", getattr(self._writer_proc, 'exitcode', None),
+                                 self.current_acquire_file_path)
             except Exception:
                 logger.exception("Failed to send shutdown to writer process")
 
@@ -555,13 +640,18 @@ class OMEZarrWriterMP(ImageWriter):
             self.xml_writer.write()
 
     def abort(self) -> None:
+        proc, attached = self._writer_proc, self._writer_attached
         try:
-            if self._work_q is not None:
-                self._work_q.put(None)
-            if self._writer_proc is not None:
-                self._writer_proc.join(timeout=5.0)
+            self._ask_writer_to_finish()
+            if proc is not None:
+                # As in finalize(): a process that is still starting has not opened the shared
+                # memory yet. Taking the memory away under it makes it end with an error, and on
+                # Windows the block is deleted the moment our handle is the last one to close.
+                if attached is not None:
+                    wait_for_writer_attach(proc, attached)
+                proc.join(timeout=5.0)
         except Exception:
-            pass
+            logger.exception("Error while stopping the OME-Zarr writer process")
         finally:
             if self._shm is not None:
                 self._shm.close()
@@ -571,6 +661,18 @@ class OMEZarrWriterMP(ImageWriter):
                     pass
                 self._shm = None
                 self._ring = None
+
+    @staticmethod
+    def acquisition_stem(uri) -> str:
+        '''The acquisition's name as the files beside the data begin with: without its
+        '.ome.zarr' ending, and with a time lapse's mark after it, so that every time point
+        keeps files of its own ('Sample.ome_Time003.zarr' -> 'Sample_Time003').'''
+        name = Path(uri).name
+        plain = without_time_index(name)
+        if plain == name:
+            return name.removesuffix('.ome.zarr')
+        at = next((i for i, (a, b) in enumerate(zip(name, plain)) if a != b), len(plain))
+        return plain.removesuffix('.ome.zarr') + name[at:at + len(name) - len(plain)]
 
     def metadata_file_info(self) -> str:
         """
@@ -588,7 +690,7 @@ class OMEZarrWriterMP(ImageWriter):
         # '<file>_<tile group>' without the two '.ome.zarr' suffixes, which carried no information.
         # Must stay unique per tile: mesoSPIM_ImageWriter.write_metadata() opens it with 'w'.
         uri = Path(self.req.uri)
-        name = f"{uri.name.removesuffix('.ome.zarr')}_{self.omezarr_group_name.removesuffix('.ome.zarr')}"
+        name = f"{self.acquisition_stem(uri)}_{self.omezarr_group_name.removesuffix('.ome.zarr')}"
         self.metadata_file = str(uri.with_name(name + '_meta.txt'))
         self.metadata_file_describes_this_path = Path(self.current_acquire_file_path).as_posix()
 

@@ -24,12 +24,14 @@ from .mesoSPIM_WaveformWindow import mesoSPIM_WaveformWindow
 from .mesoSPIM_ProcessorChainWindow import ProcessorChainWindow
 from .mesoSPIM_ScriptWindow import mesoSPIM_ScriptWindow # do not delete this line, it is actually used in exec()
 from .mesoSPIM_TileViewWindow import mesoSPIM_TileViewWindow
+from . import mesoSPIM_VolumeViewer
 from .mesoSPIM_State import mesoSPIM_StateSingleton
 from .mesoSPIM_Core import mesoSPIM_Core
 from .remote_control.gui import RemoteControlGUI
 from .ai_assistant.gui import AiAssistantGUI
 from .devices.joysticks.mesoSPIM_JoystickHandlers import mesoSPIM_JoystickHandler
 from .utils.stage_limits import limit_status
+from .utils.acquisitions import TimeLapseNames
 from .utils.utility_functions import log_cpu_core, fit_window_to_screen, move_window_into_screen, convert_seconds_to_string
 from .utils.config_loader import check_zoom_keys, is_demo, retired_writer_warnings
 from .utils.channel_settings import channel_f_offer_key
@@ -129,6 +131,9 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
         self.scriptwindow = None
 
         self.timelapse_in_progress = False
+        # Takes the '_Time003' marks off the table's file names when a time lapse is over.
+        self.timelapse_names = TimeLapseNames(
+            lambda: self.acquisition_manager_window.remove_time_index_from_filenames())
         self.timelapse_total_timepoints = 1
         self.timelapse_current_timepoint = 0
         self.timelapse_start_time = 0
@@ -325,6 +330,7 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
         if self.waveform_window:
             self.waveform_window.close()
         self.tile_view_window.close()
+        mesoSPIM_VolumeViewer.close_window(self)
         if self.scriptwindow:
             self.scriptwindow.close()
         self.close()
@@ -542,6 +548,7 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
         self.actionOpen_Webcam_Window.triggered.connect(self.open_webcam_window)
         self.actionOpen_Acquisition_Manager.triggered.connect(self.acquisition_manager_window.show)
         self.actionOpen_Tile_Overview.triggered.connect(self.tile_view_window.show)
+        self.actionOpen_Volume_Viewer.triggered.connect(lambda: mesoSPIM_VolumeViewer.open_window(self))
         self.actionCascade_windows.triggered.connect(self.cascade_all_windows)
 
         # Add Processor Chain menu item to Plugins menu
@@ -675,8 +682,8 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
         ''' Connecting state-changing buttons '''
         self.LiveButton.clicked.connect(self.run_live)
         self.SnapButton.clicked.connect(self.run_snap)
-        self.RunSelectedAcquisitionButton.clicked.connect(self.run_selected_acquisition)
-        self.RunAcquisitionListButton.clicked.connect(self.run_acquisition_list)
+        self.RunSelectedAcquisitionButton.clicked.connect(self.run_selected_acquisition_pressed)
+        self.RunAcquisitionListButton.clicked.connect(self.run_acquisition_list_pressed)
         self.StopButton.clicked.connect(self.stop_acquisition_and_timelapse)
         self.LightsheetSwitchingModeButton.clicked.connect(self.run_lightsheet_alignment_mode)
         self.VisualModeButton.clicked.connect(self.run_visual_mode)
@@ -1041,6 +1048,19 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
         self.enable_mode_control_buttons(False)
         self.enable_stop_button(True)
 
+    def run_selected_acquisition_pressed(self):
+        ''' The Run Selected Acquisition button: the operator is first asked whether to open the
+        Volume Viewer. Only a press of the button asks, not a script or the remote control. '''
+        if self.acquisition_manager_window.get_first_selected_row() is not None:
+            mesoSPIM_VolumeViewer.offer_window(self)
+        self.run_selected_acquisition()
+
+    def run_acquisition_list_pressed(self):
+        ''' The Run Acquisition List button: as run_selected_acquisition_pressed. A time lapse
+        runs the list once per time point and does not ask. '''
+        mesoSPIM_VolumeViewer.offer_window(self)
+        self.run_acquisition_list()
+
     def run_selected_acquisition(self):
         row = self.acquisition_manager_window.get_first_selected_row()
 
@@ -1132,6 +1152,7 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
         ''' Re-enables the Run Timelapse button once a timelapse sequence has
         completed normally. The Time Point progress bar is left showing 100%. '''
         self.timelapse_in_progress = False
+        self.timelapse_names.time_lapse_ended()
         self.RunTimelapseButton.setEnabled(self.EnableTimelapseCheckBox.isChecked())
 
     @QtCore.pyqtSlot()
@@ -1139,6 +1160,7 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
         ''' Re-enables the Run Timelapse button and resets the Time Point progress
         bar to 0 once a timelapse sequence has been cancelled via the Stop button. '''
         self.timelapse_in_progress = False
+        self.timelapse_names.time_lapse_ended()
         self.RunTimelapseButton.setEnabled(self.EnableTimelapseCheckBox.isChecked())
         self.TimePointProgressBar.setValue(0)
         self.TimePointProgressBar.setFormat('%p%')
@@ -1166,6 +1188,7 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
     @QtCore.pyqtSlot(int)
     def run_timepoint(self, timepoint):
         self.acquisition_manager_window.append_time_index_to_filenames(timepoint)
+        self.timelapse_names.time_point_started()
         total = getattr(self, 'timelapse_total_timepoints', 1)
         self.timelapse_current_timepoint = timepoint
         self.TimePointProgressBar.setValue(int((timepoint + 1) / total * 100))
@@ -1436,6 +1459,7 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
         self.RunTimelapseButton.setEnabled(boolean and self.EnableTimelapseCheckBox.isChecked())
 
     def finished(self):
+        self.timelapse_names.acquisition_finished()
         self.enable_stop_button(False)
         self.enable_mode_control_buttons(True)
         self.enable_gui(True)

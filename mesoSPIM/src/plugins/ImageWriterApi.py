@@ -45,6 +45,9 @@ class WriteRequest:
     num_shutters: int = None
     acq: Dict = None  # imaging + acquisition metadata
     acq_list: List = None
+    # (z, y, x) of the stack's first voxel in micrometres, in the operator's coordinate system
+    # (utils.acquisitions.stack_origin_um). A writer that saves where a tile lies saves this.
+    origin_um: Optional[Tuple[float, float, float]] = None
     writer_config_file_values: Optional[Dict[str, Any]] = None
 
 @dataclass

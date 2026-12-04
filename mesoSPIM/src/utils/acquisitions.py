@@ -7,9 +7,94 @@ Helper classes for mesoSPIM acquisitions
 from pathlib import Path
 import indexed
 import os.path
+import re
 import logging
 logger = logging.getLogger(__name__)
 from ..plugins.utils import get_image_writer_name_for_file_extension, get_image_writer_from_name
+
+# The time index a time lapse writes into the file names of the acquisition table. It goes
+# in front of the last ending, so 'Sample.ome.zarr' becomes 'Sample.ome_Time003.zarr'. Only
+# a mark at the very end of the name counts, with nothing but endings ('.ome', '.zarr')
+# after it. A sample called 'Mouse_Time2h' keeps its name, because there the digits are
+# followed by more of the name. The OME-Zarr TCZYX writer and the Volume Viewer read a file
+# name by the same rule.
+_TIME_INDEX = re.compile(r'_Time\d+(?=(?:\.[A-Za-z][A-Za-z0-9]*)*$)')
+
+
+def without_time_index(filename):
+    '''A file name as it was before a time lapse marked it.
+
+    'Sample.ome_Time003.zarr' gives 'Sample.ome.zarr'. A name without a time index comes
+    back unchanged.
+    '''
+    return _TIME_INDEX.sub('', filename)
+
+
+def with_time_index(filename, time_index):
+    '''A file name marked with a time point of a time lapse.
+
+    'Sample.ome.zarr' and 3 give 'Sample.ome_Time003.zarr'. A mark the name already
+    carries is replaced, so the same table can be run for one time point after another.
+    '''
+    base, ending = os.path.splitext(without_time_index(filename))
+    return f'{base}_Time{time_index:03d}{ending}'
+
+
+def stack_origin_um(acq, cfg):
+    """Where a stack's first voxel lies, as (z, y, x) in micrometres, in the coordinate
+    system the operator works in.
+
+    The stage reports where it has moved the sample. An axis whose buttons are flipped in
+    the configuration ('flip_XYZFT_button_polarity' in ui_options) runs the other way in
+    the picture, and the Tile View window lays the tiles out with that sign. The same
+    sign is applied here to x and y, so that a tile is saved, and shown, where the Tile
+    View draws it. z is the start of the stack as the stage reports it.
+
+    The OME-Zarr writers save this as the translation of a tile, and the Volume Viewer
+    places the stack that is being acquired by it.
+    """
+    flipped = getattr(cfg, 'ui_options', {}).get('flip_XYZFT_button_polarity', (False, False))
+    x_sign = -1 if flipped[0] else 1
+    y_sign = -1 if flipped[1] else 1
+    return (float(acq['z_start']), y_sign * float(acq['y_pos']), x_sign * float(acq['x_pos']))
+
+
+class TimeLapseNames:
+    '''Puts the file names of the acquisition table back once a time lapse is over.
+
+    During a time lapse every file name carries the time point being acquired
+    ('Sample_Time003.tif'). The names used to stay like that afterwards. An ordinary
+    acquisition run next was then written as if it were that time point: its files were
+    called '_Time003', and the OME-Zarr TCZYX writer put it at time point 3 of the store.
+
+    The names may only change while nothing is being acquired, because the stack that is
+    being stopped still closes its files under the name it has. So when a time lapse is
+    cancelled in the middle of a time point, the names are put back when that acquisition
+    has ended, not at once.
+
+    `restore` is called, with no arguments, when the names are to be put back.
+    '''
+
+    def __init__(self, restore):
+        self._restore = restore
+        self._acquiring = False   # a time point is being acquired right now
+        self._owed = False        # the time lapse is over, the names are not back yet
+
+    def time_point_started(self):
+        self._acquiring = True
+        self._owed = False
+
+    def acquisition_finished(self):
+        self._acquiring = False
+        if self._owed:
+            self._owed = False
+            self._restore()
+
+    def time_lapse_ended(self):
+        if self._acquiring:
+            self._owed = True
+        else:
+            self._restore()
 
 
 class Acquisition(indexed.IndexedOrderedDict):

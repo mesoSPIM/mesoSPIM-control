@@ -464,6 +464,9 @@ class mesoSPIM_Core(QtCore.QObject):
         the Core is still busy with cleanup, leading to apparent lockups.
         """
         self.stopflag = True # This stopflag is a bit risky, needs to be updated to a more robust solution
+        if self.state['state'] in ('run_selected_acquisition', 'run_acquisition_list'):
+            # The writers still save what was acquired, which can take some seconds for a large stack.
+            self.sig_status_message.emit('Stopped: saving what was acquired so far...')
         self.sig_stop_aquisition.emit() # send STOP signal to both Camera and ImageWriter threads
         if self.TTL_mode_enabled_in_cfg is True:
             self.sig_state_request.emit({'ttl_movement_enabled_during_acq': False})
@@ -1021,6 +1024,8 @@ class mesoSPIM_Core(QtCore.QObject):
             self.sig_warning.emit('Some files have no extensions (.raw, .tiff, .h5) - stopping! \n' + self.list_to_string_with_carriage_return(files_without_extensions))
             self.sig_finished.emit()
         elif too_long_paths:
+            logger.error('Acquisition list not started: the writer would create file paths too long for Windows:\n'
+                         + self.list_to_string_with_carriage_return(too_long_paths))
             shown = too_long_paths[:5] + ([f'... and {len(too_long_paths) - 5} more'] if len(too_long_paths) > 5 else [])
             self.sig_warning.emit('The writer would create file paths too long for Windows - '
                                   'shorten the folder or filename. Stopping! \n' + self.list_to_string_with_carriage_return(shown))

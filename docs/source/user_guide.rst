@@ -326,6 +326,8 @@ The Main window menu bar also has:
   measuring field flatness and axial chromatic aberration from z-stacks of a
   Ronchi grating.
 * **Utils → Automated ETL adjustment...** — see `Automated ETL adjustment`_ above.
+* **View → Open Volume Viewer** — the running acquisition, shown as the camera
+  delivers it, and earlier ones from disk; see :doc:`volume_viewer`.
 * **Utils → Analyse Beam Profile** — opens the last acquired TIFF stack or a
   chosen/dropped TIFF of a static beam (ETL and galvo not scanning, beam running
   horizontally) and reports the effective illumination NA, the waist FWHM and the

@@ -113,7 +113,7 @@ in the file-naming wizard.
             "C:/a/different/plugin/location",
         ],
        'first_image_writer': 'MP_OME_Zarr_Writer',
-        # other options: 'H5_BDV_Writer',
+        # other options: 'MP_OME_Zarr_TCZYX_Writer', 'H5_BDV_Writer',
         #                'Tiff_Writer', 'Big_Tiff_Writer', 'RAW_Writer'
     }
 
@@ -421,6 +421,29 @@ For backward compatibility, the legacy top-level ``objective_parameters``
 dictionary is still supported. If ``microscope_parameters['objective']`` is not
 present, mesoSPIM writes ``objective_parameters`` into an ``OBJECTIVE`` block.
 
+volume_viewer
+~~~~~~~~~~~
+
+Optional. How much image data the :doc:`Volume Viewer <volume_viewer>` may keep at
+hand, in megabytes. Leave the section out, or one of its entries, and the
+viewer chooses from what the computer has: half of the graphics card it draws
+on (at most 4000 MB) and an eighth of the computer's memory (at most 8000 MB).
+When it cannot tell what the computer has, it keeps 1000 MB and 2000 MB, which
+are safe on any computer.
+
+.. code-block:: python
+
+   volume_viewer = {
+       'gpu_memory_MB': 4000,      # image data kept on the graphics card
+       'system_memory_MB': 8000,   # image data kept in the computer's memory
+   }
+
+Set them yourself when the viewer's choice does not suit the computer: higher
+on one with a very large graphics card, so that a large acquisition is drawn
+in finer detail, or lower when another program needs the card. Keep
+``gpu_memory_MB`` well below the memory the graphics card has, and leave room
+in the computer's memory for the camera and the file writer.
+
 stages / zoom / ETL
 ~~~~~~~~~~~~~~~~~~~~
 
@@ -485,6 +508,10 @@ if the corresponding feature is not used:
    MP_OME_Zarr_Writer = {}
 
 Check the ``demo_config.py`` for the latest required keys.
+
+``MP_OME_Zarr_TCZYX_Writer`` is optional. Without it the writer uses its
+built-in settings; add the dictionary only to change them (see
+:doc:`file_formats`).
 
 The zoom tables are checked at startup and mesoSPIM-control refuses to start if
 they cannot work, because ``pixelsize[zoom]`` is read while an acquisition is

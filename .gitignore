@@ -45,3 +45,12 @@ PROJECT_CONTEXT.md
 .claude/skills
 CLAUDE.md
 .claude/launch.json
+# The Volume Viewer page's build tools (mesoSPIM/src/mesospim_viewer/source)
+node_modules/
+# The Volume Viewer's built page is committed, so that mesoSPIM runs without Node;
+# this keeps the rule above that ignores build folders from hiding it.
+!mesoSPIM/src/mesospim_viewer/build/
+
+# Reports the Volume Viewer checks write into the folder they are started from.
+volume_viewer_rehearsal.txt
+windows_check_report.md
