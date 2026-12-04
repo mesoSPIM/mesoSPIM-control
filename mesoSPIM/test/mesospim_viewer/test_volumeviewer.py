@@ -205,40 +205,6 @@ def test_the_acquisition_is_named_without_the_files_suffix(suffix):
     assert describe_stack(a_core(), rows[0], rows, (64, 64)).acquisition == "brain"
 
 
-def test_the_one_store_per_tile_writer_names_the_tile_and_the_acquisitions_folder():
-    rows = two_tiles_two_lasers("brain.ome.zarr")
-    writer = SimpleNamespace(
-        current_acquire_file_path="/data/session/brain.ome.zarr/Mag2x_Tile1_Sh0_Rot0.ome.zarr",
-        acquisition_path="/data/session/brain.ome.zarr",
-    )
-    stack = describe_stack(a_core(writer), rows[2], rows, (2048, 2048))
-    assert stack.store == Path("/data/session/brain.ome.zarr/Mag2x_Tile1_Sh0_Rot0.ome.zarr")
-    assert stack.folder == Path("/data/session/brain.ome.zarr")
-    assert (stack.acquisition, stack.time_point) == ("brain", 0)
-
-
-def test_the_preview_takes_tile_and_channel_names_from_the_one_store_per_tile_writer():
-    """That writer counts tiles and channels over the whole acquisition table and names a
-    channel after its laser and, where needed, its filter. Run as a single row, the list
-    handed over holds one row only; the preview still has to carry the names the store
-    on disk has, or it would be shown as a channel of its own beside the real one."""
-    whole = two_tiles_two_lasers("brain.ome.zarr")
-    one_row = AcquisitionList([whole[3]])
-    writer = SimpleNamespace(
-        current_acquire_file_path="/data/session/brain.ome.zarr/Mag2x_Tile1_Sh0_Rot0.ome.zarr",
-        acquisition_path="/data/session/brain.ome.zarr",
-        channel_label_of_this_stack="561 Empty", channel_labels_of_this_acquisition=("488", "561 Empty", "561 LP"),
-        tile_index_of_this_stack=1, tile_count_of_this_acquisition=2,
-    )
-    stack = describe_stack(a_core(writer), whole[3], one_row, (2048, 2048))
-    assert (stack.channel, stack.channels, stack.channel_index) == ("561 Empty", ("488", "561 Empty", "561 LP"), 1)
-    assert (stack.tile, stack.tiles) == ("Tile 2", 2)
-    # Any other writer leaves the naming to the list that is run, as before.
-    plain = SimpleNamespace(current_acquire_file_path="/data/session/brain.ome.zarr/Mag2x_Tile0_Ch561.ome.zarr")
-    stack = describe_stack(a_core(plain), whole[3], one_row, (2048, 2048))
-    assert (stack.channel, stack.channels, stack.tile, stack.tiles) == ("561", ("561",), "Tile 1", 1)
-
-
 def test_a_stack_says_where_every_tile_of_the_run_lies():
     """From the acquisition table: each tile once, in the order they are acquired, with its
     extent in micrometres. The panel draws its map of the run from this."""
@@ -269,19 +235,7 @@ def test_working_out_where_the_tiles_lie_stays_quick_for_a_long_table():
     assert took < 0.1, f"describing a stack of an 800-row table took {took * 1000:.0f} ms"
 
 
-def test_a_time_lapse_into_one_store_per_tile_is_one_acquisition_with_time_points():
-    rows = two_tiles_two_lasers("brain_Time003.ome.zarr")
-    writer = SimpleNamespace(
-        current_acquire_file_path="/data/session/brain.ome.zarr/Mag2x_Tile0_Sh0_Rot0.ome.zarr",
-        acquisition_path="/data/session/brain.ome.zarr",
-    )
-    stack = describe_stack(a_core(writer), rows[0], rows, (2048, 2048))
-    assert stack.acquisition == "brain", "the same entry in the panel at every time point"
-    assert stack.time_point == 3
-    assert stack.folder == Path("/data/session/brain.ome.zarr")
-
-
-def test_other_ome_zarr_writers_save_each_time_point_as_a_dataset_of_its_own():
+def test_the_ome_zarr_writer_saves_each_time_point_as_a_dataset_of_its_own():
     rows = two_tiles_two_lasers("brain_Time003.ome.zarr")
     writer = SimpleNamespace(current_acquire_file_path="/data/session/brain_Time003.ome.zarr/Tile0_Ch488.ome.zarr")
     stack = describe_stack(a_core(writer), rows[0], rows, (2048, 2048))
@@ -305,8 +259,7 @@ def test_a_laser_named_without_nm_is_taken_as_it_is():
 def test_the_described_stack_is_one_the_library_takes(library, tmp_path):
     rows = two_tiles_two_lasers("brain.ome.zarr")
     writer = SimpleNamespace(
-        current_acquire_file_path=str(tmp_path / "brain.ome.zarr" / "Mag2x_Tile0_Sh0_Rot0.ome.zarr"),
-        acquisition_path=str(tmp_path / "brain.ome.zarr"),
+        current_acquire_file_path=str(tmp_path / "brain.ome.zarr" / "Mag2x_Tile0_Ch561.ome.zarr"),
     )
     library.watch(tmp_path)
     library.begin_stack(describe_stack(a_core(writer), rows[1], rows, (64, 64)))
@@ -481,19 +434,19 @@ def test_a_memory_limit_that_is_no_number_is_passed_over_and_said_in_the_log(cap
 # -- the question when a Run button is pressed --------------------------------------------------
 
 
-def asked(monkeypatch, answer):
-    """Stand in for the question box and for opening the window; returns what was asked and opened."""
+def asked(monkeypatch, answer, dont_ask=False):
+    """Stand in for the question box and for opening the window; returns who was asked and what opened."""
     from PyQt5 import QtWidgets
 
     from mesoSPIM.src import mesoSPIM_VolumeViewer
 
     seen = SimpleNamespace(questions=[], opened=[])
 
-    def question(parent, title, text, *more):
-        seen.questions.append((title, text))
-        return answer
+    def ask(main_window):
+        seen.questions.append(main_window)
+        return answer == QtWidgets.QMessageBox.Yes, dont_ask
 
-    monkeypatch.setattr(QtWidgets.QMessageBox, "question", question)
+    monkeypatch.setattr(mesoSPIM_VolumeViewer, "_ask", ask)
     monkeypatch.setattr(mesoSPIM_VolumeViewer, "open_window", seen.opened.append)
     return seen
 
@@ -505,7 +458,7 @@ def test_a_run_button_asks_whether_to_open_the_volume_viewer_and_opens_it_on_yes
     seen = asked(monkeypatch, QtWidgets.QMessageBox.Yes)
     main_window = SimpleNamespace()
     offer_window(main_window)
-    assert [title for title, _text in seen.questions] == ["Volume Viewer"]
+    assert seen.questions == [main_window]
     assert seen.opened == [main_window]
 
 
@@ -524,6 +477,21 @@ def test_nothing_is_asked_when_the_volume_viewer_is_open_already(monkeypatch):
     seen = asked(monkeypatch, QtWidgets.QMessageBox.Yes)
     offer_window(SimpleNamespace(volume_viewer_window=SimpleNamespace(isVisible=lambda: True)))
     assert seen.questions == [] and seen.opened == []
+
+
+def test_dont_ask_again_holds_for_the_rest_of_the_session(monkeypatch):
+    pytest.importorskip("PyQt5.QtWebEngineWidgets")
+    from PyQt5 import QtWidgets
+
+    main_window = SimpleNamespace()
+    seen = asked(monkeypatch, QtWidgets.QMessageBox.No, dont_ask=True)
+    offer_window(main_window)
+    offer_window(main_window)
+    assert len(seen.questions) == 1, "ticked once, not asked again"
+    assert seen.opened == []
+    seen = asked(monkeypatch, QtWidgets.QMessageBox.Yes)
+    offer_window(SimpleNamespace())
+    assert len(seen.questions) == 1, "a new session (a new main window) asks again"
 
 
 # -- closing mesoSPIM ----------------------------------------------------------------------------

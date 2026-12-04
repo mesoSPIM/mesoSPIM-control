@@ -16,9 +16,8 @@ from ..plugins.utils import get_image_writer_name_for_file_extension, get_image_
 # in front of the last ending, so 'Sample.ome.zarr' becomes 'Sample.ome_Time003.zarr'. Only
 # a mark at the very end of the name counts, with nothing but endings ('.ome', '.zarr')
 # after it. A sample called 'Mouse_Time2h' keeps its name, because there the digits are
-# followed by more of the name. The OME-Zarr TCZYX writer and the Volume Viewer read a file
-# name by the same rule.
-_TIME_INDEX = re.compile(r'_Time\d+(?=(?:\.[A-Za-z][A-Za-z0-9]*)*$)')
+# followed by more of the name. The Volume Viewer reads a file name by the same rule.
+TIME_INDEX = re.compile(r'_Time(\d+)(?=(?:\.[A-Za-z][A-Za-z0-9]*)*$)')
 
 
 def without_time_index(filename):
@@ -27,7 +26,7 @@ def without_time_index(filename):
     'Sample.ome_Time003.zarr' gives 'Sample.ome.zarr'. A name without a time index comes
     back unchanged.
     '''
-    return _TIME_INDEX.sub('', filename)
+    return TIME_INDEX.sub('', filename)
 
 
 def with_time_index(filename, time_index):
@@ -65,7 +64,7 @@ class TimeLapseNames:
     During a time lapse every file name carries the time point being acquired
     ('Sample_Time003.tif'). The names used to stay like that afterwards. An ordinary
     acquisition run next was then written as if it were that time point: its files were
-    called '_Time003', and the OME-Zarr TCZYX writer put it at time point 3 of the store.
+    called '_Time003', as if it were part of the time lapse.
 
     The names may only change while nothing is being acquired, because the stack that is
     being stopped still closes its files under the name it has. So when a time lapse is

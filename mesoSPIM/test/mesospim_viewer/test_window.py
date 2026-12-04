@@ -216,25 +216,24 @@ LIT = """(() => {
 })()"""
 
 
-def _a_tile_from_the_writer(path, *, shards: bool) -> None:
+def _a_tile_from_the_writer(acquisition, *, shards: bool) -> None:
     """One two-channel tile written by the microscope's own writer: OME-Zarr 0.5 on zarr v3,
-    zstd-compressed, with or without shards."""
+    zstd-compressed, with or without shards, one store per channel."""
     import numpy as np
     from zarr.codecs import BloscCodec
 
-    from mesoSPIM.src.plugins.support_files.ImageWriters.OmeZarrWriterMP.omezarr_writer import ChunkScheme, PyramidSpec
-    from mesoSPIM.src.plugins.support_files.ImageWriters.OmeZarrWriterMP.omezarr_writer_tczyx import (
-        TCZYX, Live3DPyramidWriterTCZYX,
+    from mesoSPIM.src.plugins.support_files.ImageWriters.OmeZarrWriterMP.omezarr_writer import (
+        ChunkScheme, Live3DPyramidWriter, PyramidSpec,
     )
 
     planes, size = 16, 128
     rng = np.random.default_rng(3)
     yy, xx = np.ogrid[:size, :size]
-    for c in (0, 1):
-        writer = Live3DPyramidWriterTCZYX(
+    for c, (label, colour) in enumerate((("488", "00FF66"), ("561", "FFBF1A"))):
+        writer = Live3DPyramidWriter(
             PyramidSpec(z_size_estimate=planes, y=size, x=size, levels=2),
-            TCZYX(t=0, c=c, n_channels=2, channel_labels=("488", "561"), channel_colors=("00FF66", "FFBF1A")),
-            path=str(path), chunk_scheme=ChunkScheme(base=(8, 64, 64), target=(8, 64, 64)),
+            channel_label=label, channel_color=colour,
+            path=str(acquisition / f"Mag1_Tile0_Ch{label}_FltEmpty_Sh0_Rot0.ome.zarr"), chunk_scheme=ChunkScheme(base=(8, 64, 64), target=(8, 64, 64)),
             compressor=BloscCodec(cname="zstd", clevel=5), shard_shape=(8, 128, 128) if shards else None,
             voxel_size=(5.0, 1.0, 1.0), async_close=False, max_inflight_chunks=1,
         )
@@ -258,7 +257,7 @@ def test_a_tile_from_the_microscopes_writer_is_drawn_in_the_window(tmp_path, qt_
     acquisition = tmp_path / "run.ome.zarr"
     acquisition.mkdir()
     (acquisition / "zarr.json").write_text('{"zarr_format": 3, "node_type": "group", "attributes": {}}')
-    _a_tile_from_the_writer(acquisition / "Mag1_Tile0_Sh0_Rot0.ome.zarr", shards=shards)
+    _a_tile_from_the_writer(acquisition, shards=shards)
     window = windows(tmp_path)
     assert _until(qt, lambda: window.library.shown) == ["run"]
 

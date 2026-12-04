@@ -202,7 +202,7 @@ def write_store(
 
 
 def an_acquisition(root: Path, name: str) -> Path:
-    """An acquisition the way the tczyx writer lays it out: a zarr group that holds tile stores."""
+    """An acquisition as a zarr group that holds (t, c, z, y, x) tile stores."""
     group = root / f"{name}.ome.zarr"
     group.mkdir(parents=True)
     (group / ".zgroup").write_text('{"zarr_format": 2}')

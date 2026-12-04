@@ -40,8 +40,8 @@ of this page.
 These are the things that could not be tried on Linux at all. If time is
 short, do these first.
 
-- **An acquisition with `MP_OME_Zarr_TCZYX_Writer` starts and is saved**
-  (check 18). mesoSPIM now checks before every run whether a file path would
+- **An acquisition with `MP_OME_Zarr_Writer` starts and is saved**
+  (check 16). mesoSPIM now checks before every run whether a file path would
   be too long for Windows, and that check only runs on Windows.
 - **The memory the viewer chose** (part 3). If the viewer misbehaves with the
   larger limits, this line in the configuration file brings the old ones back:

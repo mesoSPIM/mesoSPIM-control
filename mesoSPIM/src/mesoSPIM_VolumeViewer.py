@@ -8,12 +8,11 @@ dataset on disk is opened from the window itself, with its **Open…** button.
 
 The window itself is the ``mesospim_viewer`` package beside this module, a
 neuroglancer page driven from Python. From disk it reads OME-Zarr, as the
-``MP_OME_Zarr_TCZYX_Writer`` (one (t, c, z, y, x) store per tile) and the other
-OME-Zarr writers save it. The stack that is being acquired is shown from the
+``MP_OME_Zarr_Writer`` saves it (one store per tile and channel). The stack that is being acquired is shown from the
 camera's frames, whatever format the run is saved in.
 
-This module is all mesoSPIM-control holds of it: two lines in mesoSPIM_Control.py
-call ``prepare_qt`` before the QApplication exists, the menu action calls
+This module is all mesoSPIM-control holds of it: one line in mesoSPIM_Control.py
+calls ``prepare_qt`` before the QApplication exists, the menu action calls
 ``open_window``, and ``Feed`` listens to four signals
 the Core and the camera already emit. Nothing in the acquisition waits for the
 viewer: a frame is handed over as a thinned-out copy and the rest happens in the
@@ -22,12 +21,11 @@ missing all the same, the menu entry says how to get it instead of failing.
 """
 import logging
 import os
-import re
 from pathlib import Path
 
 from PyQt5 import QtCore, QtWidgets
 
-from .utils.acquisitions import stack_origin_um
+from .utils.acquisitions import TIME_INDEX, stack_origin_um
 
 logger = logging.getLogger(__name__)
 
@@ -36,14 +34,6 @@ INSTALL_HINT = (
     "mesoSPIM Python environment and restart mesoSPIM:\n"
     "    pip install PyQtWebEngine==5.15.7"
 )
-
-# The time index mesoSPIM writes into file names while running a time lapse
-# (see mesoSPIM_AcquisitionManagerWindow.append_time_index_to_filenames).
-# Only a mark at the end of the name counts, with nothing but endings ('.ome', '.zarr')
-# after it: a sample called 'Mouse_Time2h' keeps its name. The same rule as the
-# MP_OME_Zarr_TCZYX_Writer uses, so both read a file name alike.
-_TIME_SUFFIX = re.compile(r'_Time(\d+)(?=(?:\.[A-Za-z][A-Za-z0-9]*)*$)')
-
 
 def prepare_qt() -> None:
     """Import Qt WebEngine before the first QApplication exists.
@@ -147,9 +137,12 @@ def offer_window(main_window) -> None:
     """Ask the operator, who has just pressed a Run button, whether to open the Volume
     Viewer for the acquisition that is about to start, and open it on Yes.
 
-    Nothing is asked when the window is open already, or when PyQtWebEngine is not
-    installed: there is then nothing to offer. The acquisition starts whatever the answer.
+    Nothing is asked when the window is open already, when PyQtWebEngine is not
+    installed (there is then nothing to offer), or when the operator ticked
+    "Don't ask again" earlier in this session. The acquisition starts whatever the answer.
     """
+    if getattr(main_window, 'volume_viewer_dont_ask', False):
+        return
     window = getattr(main_window, 'volume_viewer_window', None)
     if window is not None and window.isVisible():
         return
@@ -157,13 +150,24 @@ def offer_window(main_window) -> None:
         from PyQt5 import QtWebEngineWidgets  # noqa: F401
     except ImportError:
         return
-    answer = QtWidgets.QMessageBox.question(
-        main_window, 'Volume Viewer',
-        'Open the Volume Viewer to watch this acquisition as it is acquired?',
-        QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.Yes,
-    )
-    if answer == QtWidgets.QMessageBox.Yes:
+    yes, dont_ask = _ask(main_window)
+    if dont_ask:
+        main_window.volume_viewer_dont_ask = True
+    if yes:
         open_window(main_window)
+
+
+def _ask(main_window) -> tuple[bool, bool]:
+    """The question box of offer_window: (Yes was pressed, "Don't ask again" was ticked)."""
+    box = QtWidgets.QMessageBox(
+        QtWidgets.QMessageBox.Question, 'Volume Viewer',
+        'Open the Volume Viewer to watch this acquisition as it is acquired?',
+        QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, main_window,
+    )
+    box.setDefaultButton(QtWidgets.QMessageBox.Yes)
+    box.setCheckBox(QtWidgets.QCheckBox("Don't ask again until mesoSPIM is restarted"))
+    answer = box.exec_()
+    return answer == QtWidgets.QMessageBox.Yes, box.checkBox().isChecked()
 
 
 def close_window(main_window):
@@ -176,13 +180,13 @@ def close_window(main_window):
 
 def time_point_of(filename: str) -> int:
     """The time point a file name of a time lapse names ('Sample.ome_Time003.zarr' -> 3), else 0."""
-    found = _TIME_SUFFIX.findall(Path(filename).name)
+    found = TIME_INDEX.findall(Path(filename).name)
     return int(found[-1]) if found else 0
 
 
 def plain_name(filename: str) -> str:
     """A file name without its time index and its ending: 'Sample.ome_Time003.zarr' -> 'Sample'."""
-    name = _TIME_SUFFIX.sub('', Path(filename).name)
+    name = TIME_INDEX.sub('', Path(filename).name)
     for suffix in ('.ome.zarr', '.zarr', '.ome.tif', '.ome.tiff', '.tiff', '.tif', '.btf', '.h5', '.raw'):
         if name.endswith(suffix):
             return name[:-len(suffix)]
@@ -206,8 +210,7 @@ def describe_stack(core, acq, acq_list, frame_shape):
     pixel = float(core.cfg.pixelsize[acq['zoom']])
     writer = getattr(getattr(core, 'image_writer', None), 'writer', None)
     # Where the stack is saved, when that is an OME-Zarr store the viewer reads: the
-    # OME-Zarr writers name the tile's store, and the one-store-per-tile writer the
-    # acquisition's folder as well (without the time index of a time lapse).
+    # OME-Zarr writer names the tile's store.
     store = getattr(writer, 'current_acquire_file_path', None)
     store = Path(store) if store and str(store).endswith('.ome.zarr') else None
     # A run saved as TIFF, raw or HDF5 cannot be read while it is written. The viewer is
@@ -215,10 +218,8 @@ def describe_stack(core, acq, acq_list, frame_shape):
     saved_as = None
     if store is None and str(acq['filename']).lower().endswith(('.tif', '.tiff', '.btf', '.raw', '.h5')):
         saved_as = Path(str(acq['folder'])) / str(acq['filename'])
-    # A writer that keeps every time point of a tile in one store says where the run
-    # as a whole is saved; with the others each time point is a dataset of its own.
-    shared = getattr(writer, 'acquisition_path', None) if store is not None else None
-    folder = Path(shared) if shared else (store.parent if store is not None else None)
+    # Each time point of a time lapse is a dataset of its own.
+    folder = store.parent if store is not None else None
     if store is not None:
         name = plain_name(acq['filename'])
     else:
@@ -236,21 +237,6 @@ def describe_stack(core, acq, acq_list, frame_shape):
     tile = acq_list.get_tile_index(acq)
     tiles = int(acq_list.get_n_tiles())
     channel, channels = label(acq['laser']), tuple(lasers)
-    # A writer that decides itself where a stack lands says so (the one-store-per-tile
-    # writer: which tile, and what its channels are called). The preview then carries
-    # the same tile number and channel names as the store it will be replaced by.
-    table = acq_list
-    colour = None
-    if store is not None and getattr(writer, 'channel_labels_of_this_acquisition', None):
-        # The colour the writer puts into the store for this channel, so that the picture
-        # does not change colour when the preview gives way to the data on disk.
-        written = getattr(writer, 'channel_colour_of_this_stack', None)
-        colour = f'#{written.lower()}' if written else None
-        channel = writer.channel_label_of_this_stack
-        channels = tuple(writer.channel_labels_of_this_acquisition)
-        tile = int(writer.tile_index_of_this_stack)
-        tiles = int(writer.tile_count_of_this_acquisition)
-        table = getattr(writer, 'rows_of_this_stacks_acquisition', None) or acq_list
     return Stack(
         acquisition=name,
         channel=channel,
@@ -259,11 +245,10 @@ def describe_stack(core, acq, acq_list, frame_shape):
         frame=(int(frame_shape[0]), int(frame_shape[1])),
         voxel_um=(float(acq['z_step']), pixel, pixel),
         origin_um=stack_origin_um(acq, core.cfg),
-        time_point=time_point_of(acq['filename']) if (shared or store is None) else 0,
+        time_point=time_point_of(acq['filename']) if store is None else 0,
         tile=f'Tile {tile + 1}',
         tiles=tiles,
-        places=tile_places(core, table, frame_shape),
-        colour=colour,
+        places=tile_places(core, acq_list, frame_shape),
         file=saved_as,
         folder=folder,
         store=store,

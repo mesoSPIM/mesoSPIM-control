@@ -265,9 +265,9 @@ shown as one channel.
 **Which layout is quick to show.** What costs time is the number of stores,
 not which axes they have: every store is set up on its own when it is shown.
 One store per position with all its channels and time points inside it
-(`t, c, z, y, x`, as `MP_OME_Zarr_TCZYX_Writer` writes) stays quick with
-hundreds of positions. A dataset split into one store per channel, or per
-time point, opens too, but becomes slow as the number of stores grows.
+(`t, c, z, y, x`) stays quick with hundreds of positions. A dataset split
+into one store per channel, or per time point, as `MP_OME_Zarr_Writer`
+writes it, opens too, but becomes slow as the number of stores grows.
 
 How the arrays are chunked and sharded is the writer's choice. **One chunk
 (and one shard) per time point and channel** is the layout the viewer reads

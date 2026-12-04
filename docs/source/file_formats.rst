@@ -38,12 +38,6 @@ At a glance
      - Yes
      - zstd / lz4
      - Writes in a background process; recommended default
-   * - ``MP_OME_Zarr_TCZYX_Writer``
-     - ``.ome.zarr``
-     - One ``(t, c, z, y, x)`` store per tile
-     - Yes
-     - zstd / lz4
-     - Channels along ``c``, time points appended along ``t``; no BigStitcher XML
    * - ``H5_BDV_Writer``
      - ``.h5``
      - One file (all tiles)
@@ -110,6 +104,20 @@ as the label (for example ``"488"``) and a matching false colour. The
 :doc:`Volume Viewer <volume_viewer>` reads it to show each channel as its own row.
 Data written before this was added has no ``omero`` block.
 
+The place of a tile is saved as a ``translation`` in micrometres: the stage
+position at the start of the stack, in the coordinate system the operator works
+in. An axis whose buttons are flipped in the configuration
+(``flip_XYZFT_button_polarity`` in ``ui_options``) is saved with the other
+sign, x and y as the Tile View window draws the tiles; z is saved as the stage
+reports it. On such a microscope the saved x or y therefore has the opposite
+sign of the stage read-out, which the ``_meta.txt`` beside the data keeps as it
+was.
+
+With ``'generate_multiscales': True`` a tile holds smaller copies of its data,
+each half the size of the one before, down to about 40 by 24 pixels for a full
+camera frame. That smallest copy is what a viewer loads to show a whole
+acquisition of many tiles at once.
+
 .. note::
 
    The single-core ``OME_Zarr_Writer`` was removed in 1.27.0. Acquisition
@@ -158,104 +166,6 @@ Data written before this was added has no ``omero`` block.
    small chunks can noticeably slow down writing on some hardware. The
    defaults above are a reasonable starting point — benchmark on your own
    hardware before changing them for a real acquisition.
-
-MP_OME_Zarr_TCZYX_Writer
--------------------------
-
-The multi-process writer with a different layout on disk: **one
-``(t, c, z, y, x)`` store per tile** inside the acquisition's ``.ome.zarr``
-group, at ``Mag{mag}_Tile{tile}_Sh{shutter}_Rot{rot}.ome.zarr``. Every channel
-of a tile is one index along ``c``, and every time point of a timelapse is
-appended along ``t`` of the same store -- the ``_Time###`` suffix mesoSPIM puts
-on file names between time points is read for ``t`` and stripped from the path.
-Channel names and colours go into the ``omero`` block, the place of the tile
-into the coordinate transformations, as a ``translation`` in micrometres. It is
-the stage position at the start of the stack, in the coordinate system the
-operator works in: an axis whose buttons are flipped in the configuration
-(``flip_XYZFT_button_polarity`` in ``ui_options``) is saved with the other
-sign, x and y as the Tile View window draws the tiles; z is saved as the stage
-reports it. The ``MP_OME_Zarr_Writer`` saves the same translation. On such a
-microscope the saved x or y therefore has the opposite sign of the stage
-read-out, which the ``_meta.txt`` beside the data keeps as it was. A viewer opens each tile as one multichannel,
-multi-time-point image.
-
-Every channel has a colour and a contrast in the ``omero`` block, because the
-OME-Zarr rules ask for both and programs that check a file refuse one without
-them. The usual laser lines have fixed colours; any other line gets one from
-its wavelength. The contrast is written as the whole range of the data (0 to
-65535), which only says that nobody has chosen one yet. The Volume Viewer reads
-it that way and sets the contrast itself.
-
-Besides the full-resolution data, a store holds smaller copies of it, each
-half the size of the one before (``'generate_multiscales': True``). They go
-down to a copy about 40 by 24 pixels across for a full camera frame. That
-smallest copy is what a viewer loads to show a whole acquisition of many tiles
-at once. A store that is already there keeps the number of copies it was made
-with.
-
-A channel is a laser line together with its filter, in the order they first
-appear in the acquisition table. It is named after the laser (``488``). When
-one laser is used with more than one filter, the filter is added to the name
-(``488 515LP``), so the two are kept apart.
-
-Tiles and channels are counted over all rows of the acquisition table that are
-saved under the same file name. A single row run on its own with *Run selected
-acquisition* therefore lands in the same store, at the same channel, as it
-would in a run of the whole list.
-
-No chunk or shard spans a channel or a time point: every one covers exactly one
-``(t, c)``, so a later stack only ever adds files and nothing on disk is
-rewritten. A shard is always exactly one z-chunk deep -- the live pipeline
-writes one z-chunk over the full sensor per assignment, so such a shard is one
-write; a deeper shard would be read back and rewritten for every chunk landing
-in it, and the writer refuses it. Shards are off by default (one file per
-chunk); ``mesoSPIM/test/benchmark_omezarr_shards.py`` measures the difference on
-your hardware.
-
-.. code-block:: python
-
-   MP_OME_Zarr_TCZYX_Writer = {
-       'ome_version': '0.5',            # '0.4' (zarr v2) or '0.5' (zarr v3, sharding supported)
-       'generate_multiscales': True,
-       'compression': 'zstd',
-       'compression_level': 5,
-       'shards': None,                  # None, or (z, y, x) with z == base_chunks z
-       'base_chunks': (64, 256, 256),
-       'target_chunks': (64, 64, 64),
-       'ring_buffer_size': 512,
-   }
-
-Not supported by this writer: the BigStitcher XML and ``write_cache``.
-
-.. note::
-
-   **A tile's store grows; it is never cut.** Acquiring into a store that is
-   already there adds to it:
-
-   * A stack with more planes than the store has makes the store deeper. This
-     is what happens when a run is stopped and then started again under the
-     same name, or when the channels of a tile have different z ranges. The
-     shorter stacks then read as empty planes after their own last plane.
-   * A stack finds its channel by the channel's name. A channel the store
-     does not have yet is added after the ones it has. So changing the
-     acquisition table between two runs (a laser added, a row taken out)
-     cannot put a stack on another channel's data.
-   * A time point of a timelapse is appended along ``t``.
-
-   Nothing already on disk is rewritten for any of this: every chunk holds one
-   time point of one channel, so growing only changes the store's description.
-
-   Every stack that is begun in a store that is already there is noted in the
-   store's attributes, under ``mesospim_last_stack``, with its time point, its
-   channel and the time it began. The note is how a program that watches the
-   folder, such as the Volume Viewer, learns from one small file that the store
-   is being written again.
-
-   A stack that ends early is marked in the store itself. Everything after its
-   last real plane is empty (zero), and the store's attributes list it under
-   ``mesospim_incomplete_stacks`` with its time point, its channel and the
-   number of planes it holds. Acquiring that stack again in full removes the
-   entry.
 
 H5_BDV_Writer
 ----------------
@@ -322,12 +232,6 @@ Writer capabilities
      - Overwrite existing
      - dtypes
    * - ``MP_OME_Zarr_Writer``
-     - Yes
-     - Yes
-     - Yes
-     - No
-     - uint16
-   * - ``MP_OME_Zarr_TCZYX_Writer``
      - Yes
      - Yes
      - Yes

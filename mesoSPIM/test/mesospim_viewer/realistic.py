@@ -1,7 +1,7 @@
 """An acquisition written by the microscope's own writer, for the realistic test.
 
-The stacks are saved with ``Live3DPyramidWriterTCZYX`` set up the way the
-``MP_OME_Zarr_TCZYX_Writer`` plugin sets it up: OME-Zarr 0.5 on zarr v3,
+The stacks are saved with ``Live3DPyramidWriter`` set up the way the
+``MP_OME_Zarr_Writer`` plugin sets it up, one store per tile and channel: OME-Zarr 0.5 on zarr v3,
 zstd-compressed, the finest copy in slabs of 64 planes, a pyramid of coarser
 copies written behind it. One tile after the other, channel by channel, frames
 at a steady rate, as a run goes. Only the specimen is pretend, and small.
@@ -32,7 +32,6 @@ def writer_available() -> str | None:
 
         from mesoSPIM.src.plugins.support_files.ImageWriters.OmeZarrWriterMP import (  # noqa: F401
             omezarr_writer,
-            omezarr_writer_tczyx,
         )
     except Exception as why:  # noqa: BLE001 -- whatever keeps the writer from loading
         return f"the OME-Zarr writer could not be loaded ({why})"
@@ -67,31 +66,26 @@ class Specimen:
 
 
 def write_stack(
-    store: Path, *, t: int, c: int, labels, planes: int, size: int, voxel_um, origin_um, fps: float, seed: int,
+    store: Path, *, c: int, label: str, planes: int, size: int, voxel_um, origin_um, fps: float, seed: int,
     on_plane=None,
 ) -> None:
-    """One stack through the real writer: one time point of one channel of one tile."""
+    """One stack through the real writer: one channel of one tile, a store of its own."""
     from mesoSPIM.src.plugins.support_files.ImageWriters.OmeZarrWriterMP.omezarr_writer import (
         BloscCodec,
         BloscShuffle,
         ChunkScheme,
         FlushPad,
+        Live3DPyramidWriter,
         PyramidSpec,
         compute_xy_only_levels,
         plan_levels,
     )
-    from mesoSPIM.src.plugins.support_files.ImageWriters.OmeZarrWriterMP.omezarr_writer_tczyx import (
-        TCZYX,
-        Live3DPyramidWriterTCZYX,
-    )
 
-    levels = plan_levels(size, size, planes, compute_xy_only_levels(voxel_um), min_dim=64)
-    writer = Live3DPyramidWriterTCZYX(
+    levels = plan_levels(size, size, planes, compute_xy_only_levels(voxel_um), min_dim=16)
+    writer = Live3DPyramidWriter(
         spec=PyramidSpec(z_size_estimate=planes, y=size, x=size, levels=levels),
-        tczyx=TCZYX(
-            t=t, c=c, n_channels=len(labels), channel_labels=tuple(labels),
-            channel_colors=tuple(COLOURS.get(label, "") for label in labels),
-        ),
+        channel_label=label,
+        channel_color=COLOURS.get(label) or None,
         voxel_size=voxel_um,
         path=str(store),
         ingest_queue_size=256,
@@ -149,8 +143,8 @@ def acquire(
     step = size * voxel_um[2] * 0.9
     for tile in range(tiles):
         origin = (0.0, 0.0, tile * step)
-        store = acquisition / f"Mag1_Tile{tile}_Sh0_Rot0.ome.zarr"
         for c, label in enumerate(channels):
+            store = acquisition / f"Mag1_Tile{tile}_Ch{label}_FltEmpty_Sh0_Rot0.ome.zarr"
             stack = Stack(
                 acquisition=name, channel=label, channels=tuple(channels), planes=planes, frame=(size, size),
                 voxel_um=tuple(voxel_um), origin_um=origin, tile=f"Tile {tile + 1}", tiles=tiles,
@@ -170,7 +164,7 @@ def acquire(
 
             said(f"begin tile {tile} {label}")
             write_stack(
-                store, t=0, c=c, labels=channels, planes=planes, size=size, voxel_um=voxel_um, origin_um=origin,
+                store, c=c, label=label, planes=planes, size=size, voxel_um=voxel_um, origin_um=origin,
                 fps=fps, seed=tile, on_plane=on_plane,
             )
             if camera is not None:

@@ -1,9 +1,9 @@
 """What the Volume Viewer window shows, without the window.
 
 A mesoSPIM run is one folder holding one ``<Sample>.ome.zarr`` group per
-acquisition, and inside it one ``(t, c, z, y, x)`` store per tile (see the
-``MP_OME_Zarr_TCZYX_Writer``). Tiles appear as they are acquired, and a time
-lapse appends time points to the tiles already there.
+acquisition, and inside it one store per tile and channel (see the
+``MP_OME_Zarr_Writer``); stores with ``(t, c, z, y, x)`` axes open too. Tiles
+appear as they are acquired.
 
 :class:`Library` is the one model behind the window. It holds a list of
 acquisitions -- those of the folder the microscope writes into, and any the

@@ -4,15 +4,15 @@ and with shards written in several parts.
 
     python -m mesoSPIM.test.benchmark_omezarr_shards [folder] [--planes N] [--yx 2048]
 
-Writes one (t, c, z, y, x) stack per configuration through Live3DPyramidWriter (the same
-code the MP writers run in their writer process) and prints MB/s and the number of files.
+Writes one (z, y, x) stack per configuration through Live3DPyramidWriter (the same
+code the MP writer runs in their writer process) and prints MB/s and the number of files.
 The stack is a smooth pattern with noise, so compression has something to do.
 
 The point being measured: a shard is one file holding many chunks. A write that covers a
 whole shard produces it in one go; a write that covers part of one makes zarr read the
 shard back, merge, and rewrite it. The live pipeline writes one z-chunk over the full
 sensor per assignment, so a shard exactly one chunk deep is one write and a deeper one is
-several. The tczyx writer refuses the deeper shape; this shows why.
+several; this shows why.
 """
 import argparse
 import shutil
@@ -25,10 +25,8 @@ import numpy as np
 
 from mesoSPIM.src.plugins.support_files.ImageWriters.OmeZarrWriterMP import omezarr_writer as ow
 from mesoSPIM.src.plugins.support_files.ImageWriters.OmeZarrWriterMP.omezarr_writer import (
-    BloscCodec, BloscShuffle, ChunkScheme, FlushPad, PyramidSpec, compute_xy_only_levels, plan_levels,
-)
-from mesoSPIM.src.plugins.support_files.ImageWriters.OmeZarrWriterMP.omezarr_writer_tczyx import (
-    TCZYX, Live3DPyramidWriterTCZYX,
+    BloscCodec, BloscShuffle, ChunkScheme, FlushPad, Live3DPyramidWriter, PyramidSpec, compute_xy_only_levels,
+    plan_levels,
 )
 
 
@@ -52,8 +50,8 @@ def run(folder: Path, planes: int, yx: int, chunk_z: int, shards, label: str) ->
     compressor = BloscCodec(cname="zstd", clevel=5, shuffle=BloscShuffle.bitshuffle)
     frames = list(planes_like_a_specimen(planes, yx))  # generated before the clock starts
     started = time.perf_counter()
-    writer = Live3DPyramidWriterTCZYX(
-        spec, TCZYX(t=0, c=0, n_channels=1, channel_labels=("488",)),
+    writer = Live3DPyramidWriter(
+        spec, channel_label="488",
         voxel_size=voxel, path=str(path), max_workers=2, max_inflight_chunks=8,
         chunk_scheme=ChunkScheme(base=(chunk_z, 256, 256), target=(chunk_z, 64, 64)),
         compressor=compressor, shard_shape=shards, flush_pad=FlushPad.DUPLICATE_LAST,

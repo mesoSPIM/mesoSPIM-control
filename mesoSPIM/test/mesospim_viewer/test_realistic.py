@@ -1,7 +1,7 @@
 """A run written by the microscope's own writer, watched in the page as it lands.
 
-Everything real but the specimen: the stacks go through ``Live3DPyramidWriterTCZYX``
-as the ``MP_OME_Zarr_TCZYX_Writer`` plugin drives it (zarr v3, zstd, slabs of 64
+Everything real but the specimen: the stacks go through ``Live3DPyramidWriter``
+as the ``MP_OME_Zarr_Writer`` plugin drives it (zarr v3, zstd, slabs of 64
 planes, a pyramid behind them; see ``realistic.py``), a :class:`Library` watches
 the folder once a second as the window's timer does, and the built page shows it
 in a headless Chromium. Once from disk alone, and once with the camera's frames
@@ -99,7 +99,7 @@ def _follow_a_run(pages, viewers, tmp_path, mode) -> str:
     writer.start()
 
     # While it runs: when the first data existed, when the picture lit up, where the view was.
-    first_slab = tmp_path / "run.ome.zarr" / "Mag1_Tile0_Sh0_Rot0.ome.zarr" / "0" / "c" / "0" / "0" / "0" / "0" / "0"
+    first_slab = tmp_path / "run.ome.zarr" / "Mag1_Tile0_Ch488_FltEmpty_Sh0_Rot0.ome.zarr" / "0" / "c" / "0" / "0" / "0"
     first_data = lit_at = named_at = None
     planes, following, sources_seen = [], [], []
     try:
@@ -156,7 +156,9 @@ def _follow_a_run(pages, viewers, tmp_path, mode) -> str:
 
     # In the end the tiles are drawn from disk.
     for layer in view.scene["layers"]:
-        assert layer["_sources"] == ["store-0", "store-1"] and layer["_retiring"] == []
+        # One store per tile and channel: each channel's layer draws its own store of every tile.
+        assert len(layer["_sources"]) == TILES and all(name.startswith("store-") for name in layer["_sources"])
+        assert layer["_retiring"] == []
     assert all(not dataset.previews for dataset in library.datasets), "a preview's memory was not let go"
     read = pages.chunks_read(page)
     assert any(path.startswith("data/0/") for path in read) and any(path.startswith("data/1/") for path in read)

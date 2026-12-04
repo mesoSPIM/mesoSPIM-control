@@ -192,7 +192,13 @@ def test_auto_chunks_written(tmp_path):
 
 
 def test_long_paths_get_short_group_names(tmp_path):
-    long_stem = 'ROI_04_Top_Zoom_8x_8avg_Zstep_0p3um_512x512_Power_18_XYMotorsOFF_00001_' + 'x' * 120
+    # The source file itself must stay under Windows' 260-character limit (long paths are usually
+    # off), yet its name must be long enough that the output's paths would pass MAX_PATH_SAFE.
+    prefix = 'ROI_04_Top_Zoom_8x_8avg_Zstep_0p3um_512x512_Power_18_XYMotorsOFF_00001_'
+    pad = 255 - len(str(tmp_path)) - 1 - len(prefix) - len('.tif')
+    if pad < 0:
+        pytest.skip(f'the temporary folder is too long for this test ({len(str(tmp_path))} characters)')
+    long_stem = prefix + 'x' * pad
     p = tmp_path / (long_stem + '.tif')
     tifffile.imwrite(p, _ramp(6, 32, 32), imagej=True, resolution=(1, 1),
                      metadata={'axes': 'ZYX', 'spacing': 1, 'unit': 'um'})

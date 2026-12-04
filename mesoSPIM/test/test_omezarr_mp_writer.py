@@ -20,7 +20,7 @@ from mesoSPIM.src.utils.acquisitions import Acquisition, AcquisitionList, stack_
 
 NO_FLIP = SimpleNamespace(ui_options={})  # a configuration that flips no stage axis
 
-PLANES, Y, X = 12, 256, 192         # frames arrive as (X, Y), as in test_omezarr_tczyx_writer.py
+PLANES, Y, X = 12, 256, 192         # frames arrive as (X, Y)
 CONFIG = {'ome_version': '0.5', 'shards': None, 'base_chunks': (4, 64, 64), 'target_chunks': (4, 32, 32),
           'write_big_stitcher_xml': False}
 

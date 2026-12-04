@@ -35,7 +35,7 @@ package in ``mesoSPIM/src/mesospim_viewer/``.
    :width: 100%
 
    The **3D** view: a maximum projection of four tiles (2 × 2) acquired at 5x
-   in two channels, 561 nm and 488 nm, with the ``MP_OME_Zarr_TCZYX_Writer``.
+   in two channels, 561 nm and 488 nm.
    The panel on the right lists the acquisition with the map of its tiles, the
    settings of the 3D view, and the two channels with their contrast.
 
@@ -227,9 +227,8 @@ there. So ``(z, y, x)``, ``(c, z, y, x)`` and ``(t, z, y, x)`` open too. An
 axis that is missing simply counts as one step long. OME-Zarr 0.6 is not read
 yet; the viewer says so if you pick one.
 
-That covers what the ``MP_OME_Zarr_TCZYX_Writer`` saves (one
-``(t, c, z, y, x)`` store per tile, see :doc:`file_formats`) and what the
-``MP_OME_Zarr_Writer`` saves (one store per tile and channel). Older data
+That covers what the ``MP_OME_Zarr_Writer`` saves (one store per tile and
+channel, see :doc:`file_formats`). Older data
 from the ``OME_Zarr_Writer``, which has since been removed from mesoSPIM, has
 that same layout and opens too.
 
@@ -300,10 +299,10 @@ mesoSPIM-control does. What to look for:
 6. A second run of the same command starts ``run_01`` in the same folder: the
    window shows it in place of ``run_00``, which stays in the list.
 
-Then with the microscope: select ``MP_OME_Zarr_TCZYX_Writer`` in the
+Then with the microscope: select ``MP_OME_Zarr_Writer`` in the
 file-naming wizard, open the Volume Viewer, and run a short acquisition list of
-two tiles and two lasers. Each stack should fill in as it is acquired, and a
-time lapse of a few time points should extend the T slider. In the panel,
+two tiles and two lasers. Each stack should fill in as it is acquired, and each
+time point of a time lapse should appear as a run of its own. In the panel,
 while it runs and after:
 
 1. The run comes in at the top, marked **Live**, opened, with the map of its
@@ -388,7 +387,7 @@ environment mesoSPIM runs in. They take a few minutes.
    pip install pytest pytest-timeout playwright
    playwright install chromium
    set MESOSPIM_VIEWER_QT_TESTS=1
-   python -m pytest mesoSPIM/test/mesospim_viewer mesoSPIM/test/test_omezarr_tczyx_writer.py mesoSPIM/test/test_tiff_to_omezarr.py -q --timeout=600
+   python -m pytest mesoSPIM/test/mesospim_viewer mesoSPIM/test/test_tiff_to_omezarr.py -q --timeout=600
 
 ``MESOSPIM_VIEWER_QT_TESTS=1`` switches on the tests that open the real
 window. Everything should pass. One test, ``test_realistic.py ... [feed]``,
@@ -423,7 +422,7 @@ parts of the report are worth reading even when everything passes:
   room, a ``volume_viewer`` line for the configuration file.
 
 Then by hand, in demo mode with the Volume Viewer open. The rehearsal has already
-covered checks 1, 9, 10, 11 and 12 as far as a script can; do those by hand
+covered checks 1, 7, 8, 9 and 10 as far as a script can; do those by hand
 only to see for yourself how it feels. The others happen in mesoSPIM's own
 windows, or need a real Stop, and a script outside mesoSPIM cannot do them:
 
@@ -434,34 +433,26 @@ windows, or need a real Stop, and a script outside mesoSPIM cannot do them:
    **Open…**: it must appear again. (Sharded data is the default of this
    writer, and the window's browser is an older one than the tests usually
    run in, so it is worth seeing once on the real PC.)
-2. **The writer's own settings in the wizard.** In the file-naming wizard
-   choose *MP OME Zarr TCZYX*. The page of settings should list eight rows,
-   with ``shards`` set to ``None`` and no BigStitcher or write-cache rows.
-3. **Rows run one at a time.** With ``MP_OME_Zarr_TCZYX_Writer``, make a list
+2. **Rows run one at a time.** With ``MP_OME_Zarr_Writer``, make a list
    of two tiles and two lasers, all under one file name. Run the rows one by
    one with *Run selected acquisition*, in any order. The acquisition folder
-   should hold two tile stores, and in the viewer each tile should show both
-   channels.
-4. **One laser with two filters.** Give one tile two rows with the same laser
-   and different filters, and run the list. The viewer should show two
-   channel rows, named after the laser and the filter.
-5. **Stop in the second channel.** Run a tile with two lasers and press Stop
+   should hold four stores, one per tile and laser, and in the viewer each
+   tile should show both channels.
+3. **Stop in the second channel.** Run a tile with two lasers and press Stop
    halfway through the second stack. In the viewer the second channel should
    end where it was stopped, with nothing after it. Start the same list again
    under a new file name; it should run through.
-6. **A very short stack.** Run a stack of two or three planes with either
-   OME-Zarr writer. It must be saved. mesoSPIM's log must not contain
+4. **A very short stack.** Run a stack of two or three planes with
+   ``MP_OME_Zarr_Writer``. It must be saved. mesoSPIM's log must not contain
    ``FileNotFoundError`` or ``PermissionError`` from the writer.
-7. **A time lapse with the viewer open.** Three time points of two tiles with
-   ``MP_OME_Zarr_TCZYX_Writer``. The T slider should grow to three, and the
-   log should again be free of ``PermissionError``. The tiles of the first
-   time point must stay on the picture, without a flicker, while the second
-   and third are acquired.
-8. **Closing and resizing.** Make the window larger and smaller while a saved
+5. **A time lapse with the viewer open.** Three time points of two tiles with
+   ``MP_OME_Zarr_Writer``. Each time point should appear as a run of its own,
+   and the log should again be free of ``PermissionError``.
+6. **Closing and resizing.** Make the window larger and smaller while a saved
    run is shown: the picture should stay fitted. Close the window during a
    run: mesoSPIM must stay responsive and the run must go on. Open the viewer
    again afterwards; it should pick the run up.
-9. **The map and the picture.** Run a grid of at least three by three tiles.
+7. **The map and the picture.** Run a grid of at least three by three tiles.
    From the first stack on, the map in the panel should show all nine cells:
    the one being acquired green, the others dashed, then filled as they are
    done. Afterwards, point at tiles in the picture: a box should follow the
@@ -469,49 +460,49 @@ windows, or need a real Stop, and a script outside mesoSPIM cannot do them:
    tile: its cell turns blue and the view does not move. Click a cell: the
    view goes to that tile. Open a second acquisition beside the first and
    click one of its tiles: the channel rows should become that acquisition's.
-10. **How it feels.** Pan, zoom and drag the Z slider through a saved run.
-    Movement should follow the mouse without a pause, and tiles should
-    sharpen within a moment of stopping. Switch between 2D and 3D a few times:
-    from the second time on the volume should be there at once, without a
-    black picture in between. Zoom and turn the volume: it is drawn coarser
-    while it moves and sharp when it stops, and should never disappear.
-11. **A large acquisition.** If you have one with a hundred tiles or more,
-    open it during a run of something else. The tiles should appear a few at
-    a time over some seconds; meanwhile the live view of the run must keep
-    moving and mesoSPIM must stay responsive. Watch the acquisition drive's
-    activity for a few minutes afterwards: once the tiles are in, the viewer
-    should leave the drive alone. An acquisition from an earlier day should be
-    there within seconds even from a network drive, because its tiles are
-    taken in without listing their folders. Zoomed all the way out, panning
-    and the Z slider should feel as quick as for a single tile; zoom in on one
-    tile and it should turn sharp, with no moment in between where the picture
-    is empty.
-12. **A map before the acquisition is shown.** With two acquisitions in the
+8. **How it feels.** Pan, zoom and drag the Z slider through a saved run.
+   Movement should follow the mouse without a pause, and tiles should
+   sharpen within a moment of stopping. Switch between 2D and 3D a few times:
+   from the second time on the volume should be there at once, without a
+   black picture in between. Zoom and turn the volume: it is drawn coarser
+   while it moves and sharp when it stops, and should never disappear.
+9. **A large acquisition.** If you have one with a hundred tiles or more,
+   open it during a run of something else. The tiles should appear a few at
+   a time over some seconds; meanwhile the live view of the run must keep
+   moving and mesoSPIM must stay responsive. Watch the acquisition drive's
+   activity for a few minutes afterwards: once the tiles are in, the viewer
+   should leave the drive alone. An acquisition from an earlier day should be
+   there within seconds even from a network drive, because its tiles are
+   taken in without listing their folders. Zoomed all the way out, panning
+   and the Z slider should feel as quick as for a single tile; zoom in on one
+   tile and it should turn sharp, with no moment in between where the picture
+   is empty.
+10. **A map before the acquisition is shown.** With two acquisitions in the
     list, click the one that is not shown (its eye is crossed out) to fold its
     positions out. After a moment its map should be there. A click on a cell
     should show the acquisition and go to that tile.
-13. **After a time lapse.** Run a time lapse of two time points, with any
+11. **After a time lapse.** Run a time lapse of two time points, with any
     writer. While it runs, the file names in the acquisition table end in
     ``_Time000``, then ``_Time001``. When it has finished, and also when you
     stop it halfway, the names should be back to what they were before.
-14. **The writer process is ended.** Start a long stack with one of the
-    OME-Zarr writers. In the Windows Task Manager, end the newest ``python``
+12. **The writer process is ended.** Start a long stack with
+    ``MP_OME_Zarr_Writer``. In the Windows Task Manager, end the newest ``python``
     process (the writer runs in a process of its own). Within a few seconds
     mesoSPIM's status line should read ``NOT SAVING``, the log should say that
     the writer process ended unexpectedly, and the acquisition should go on to
     the next stack, which is saved as usual. Stop must still work.
-15. **The same time point once more.** With ``MP_OME_Zarr_TCZYX_Writer``, run a
+13. **The same time point once more.** With ``MP_OME_Zarr_Writer``, run a
     time lapse of one time point of two tiles, wait more than ten minutes, and
     run it again under the same name. In the viewer the tiles should be
     replaced by the new data as it is written, without closing the window.
-16. **A run saved as TIFF, and one as HDF5.** Run two tiles in two channels
+14. **A run saved as TIFF, and one as HDF5.** Run two tiles in two channels
     with ``Tiff_Writer``. While it runs the picture comes from the camera's
     frames, and the data folder's list shows the run once. A moment after the
     run has ended, zoom in: the picture should now be sharp, because it is read
     from the files. Close the Volume Viewer, open it again, choose **Open…**,
     *A file*, and pick any one of the run's TIFF files: all four stacks should
     appear, as two tiles with two channels. Repeat with ``H5_BDV_Writer``.
-17. **Do neighbouring tiles line up?** With real data from the microscope, look
+15. **Do neighbouring tiles line up?** With real data from the microscope, look
     at the strip two neighbouring tiles share. A structure in it should be in
     the same place in both. If the tiles look mirrored against each other, or
     the mosaic is laid out the wrong way round, write down which writer saved
@@ -521,9 +512,9 @@ windows, or need a real Stop, and a script outside mesoSPIM cannot do them:
     tiles. A TIFF run is placed by the stage position as its ``_meta.txt``
     gives it, without that setting, and an HDF5 run as BigStitcher would place
     it. Only real data shows whether each is right.
-18. **A folder with a very long name.** mesoSPIM checks before a run whether a
+16. **A folder with a very long name.** mesoSPIM checks before a run whether a
     file path would be too long for Windows (260 characters), and only does so
-    on Windows. With ``MP_OME_Zarr_TCZYX_Writer``, an ordinary run of two tiles
+    on Windows. With ``MP_OME_Zarr_Writer``, an ordinary run of two tiles
     must start and be saved as before. Then choose a folder whose path is about
     220 characters long and start the run again: mesoSPIM must refuse it before
     anything is acquired, with a message that names the folder.

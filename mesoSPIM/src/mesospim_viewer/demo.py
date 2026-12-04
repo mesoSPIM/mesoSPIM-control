@@ -12,7 +12,7 @@ chunks) carrying its stage position as a translation, and shows them placed by
 that metadata and once more shifted.
 
 The live demo is a rehearsal of a real run. It writes with the microscope's
-own writer -- the pipeline of the ``MP_OME_Zarr_TCZYX_Writer``: zarr v3, zstd,
+own writer -- the pipeline of the ``MP_OME_Zarr_Writer``: zarr v3, zstd,
 slabs of 64 planes, the pyramid built as it goes -- frame by frame at a camera's
 pace, and hands the viewer the frames the way mesoSPIM-control does. What is on
 screen is then what the operator will see at the microscope, including how
@@ -411,8 +411,8 @@ def acquire(
     """Write an acquisition the way the microscope does, and return its folder.
 
     Stack after stack -- tile by tile, channel by channel -- frames are pushed at
-    ``frames_per_s`` into the writer the ``MP_OME_Zarr_TCZYX_Writer`` uses, set up
-    as that plugin sets it up. ``feed`` is told what mesoSPIM-control tells the
+    ``frames_per_s`` into the writer the ``MP_OME_Zarr_Writer`` uses, set up
+    as that plugin sets it up: one store per tile and channel. ``feed`` is told what mesoSPIM-control tells the
     Volume Viewer: ``begin_stack``, ``add_plane`` for every other frame,
     ``end_stack``, and ``end_run`` (a :class:`~.watch.Library`, or the window).
     """
@@ -423,13 +423,10 @@ def acquire(
         BloscShuffle,
         ChunkScheme,
         FlushPad,
+        Live3DPyramidWriter,
         PyramidSpec,
         compute_xy_only_levels,
         plan_levels,
-    )
-    from mesoSPIM.src.plugins.support_files.ImageWriters.OmeZarrWriterMP.omezarr_writer_tczyx import (
-        TCZYX,
-        Live3DPyramidWriterTCZYX,
     )
 
     from .live import Stack
@@ -443,24 +440,17 @@ def acquire(
     for tile in range(rows * columns):
         row, column = divmod(tile, columns)
         origin = (0.0, row * step, column * step)
-        store = folder / f"Mag1_Tile{tile}_Sh0_Rot0.ome.zarr"
         for index, channel in enumerate(channels):
-            writer = Live3DPyramidWriterTCZYX(
+            store = folder / f"Mag1_Tile{tile}_Ch{channel}_FltEmpty_Sh0_Rot0.ome.zarr"
+            writer = Live3DPyramidWriter(
                 spec=PyramidSpec(
                     z_size_estimate=planes,
                     y=size,
                     x=size,
-                    levels=plan_levels(size, size, planes, compute_xy_only_levels(voxel_um), min_dim=64),
+                    levels=plan_levels(size, size, planes, compute_xy_only_levels(voxel_um), min_dim=16),
                 ),
-                tczyx=TCZYX(
-                    t=0,
-                    c=index,
-                    n_channels=len(channels),
-                    channel_labels=tuple(channels),
-                    channel_colors=tuple(
-                        WAVELENGTH_COLOURS.get(label, "#ffffff").lstrip("#").upper() for label in channels
-                    ),
-                ),
+                channel_label=channel,
+                channel_color=WAVELENGTH_COLOURS.get(channel, "#ffffff").lstrip("#").upper(),
                 voxel_size=voxel_um,
                 path=str(store),
                 ingest_queue_size=256,

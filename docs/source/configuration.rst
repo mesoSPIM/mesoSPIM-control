@@ -113,7 +113,7 @@ in the file-naming wizard.
             "C:/a/different/plugin/location",
         ],
        'first_image_writer': 'MP_OME_Zarr_Writer',
-        # other options: 'MP_OME_Zarr_TCZYX_Writer', 'H5_BDV_Writer',
+        # other options: 'H5_BDV_Writer',
         #                'Tiff_Writer', 'Big_Tiff_Writer', 'RAW_Writer'
     }
 
@@ -508,10 +508,6 @@ if the corresponding feature is not used:
    MP_OME_Zarr_Writer = {}
 
 Check the ``demo_config.py`` for the latest required keys.
-
-``MP_OME_Zarr_TCZYX_Writer`` is optional. Without it the writer uses its
-built-in settings; add the dictionary only to change them (see
-:doc:`file_formats`).
 
 The zoom tables are checked at startup and mesoSPIM-control refuses to start if
 they cannot work, because ``pixelsize[zoom]`` is read while an acquisition is
