@@ -21,7 +21,7 @@ left at the engine's own limit.
   The viewer also keeps the card's share to half of the limit for the computer's
   memory, because the engine counts what is on the card against that limit too.
 
-The microscope's configuration can set either limit itself (``data_viewer``); what
+The microscope's configuration can set either limit itself (``volume_viewer``); what
 it says is taken as it is and nothing here is asked.
 """
 

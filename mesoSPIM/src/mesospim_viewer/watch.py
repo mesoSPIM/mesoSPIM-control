@@ -1,4 +1,4 @@
-"""What the Data viewer window shows, without the window.
+"""What the Volume Viewer window shows, without the window.
 
 A mesoSPIM run is one folder holding one ``<Sample>.ome.zarr`` group per
 acquisition, and inside it one ``(t, c, z, y, x)`` store per tile (see the

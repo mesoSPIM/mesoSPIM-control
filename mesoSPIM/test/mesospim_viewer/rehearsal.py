@@ -1,7 +1,7 @@
-"""A rehearsal of the Data viewer in its real window, for the microscope PC.
+"""A rehearsal of the Volume Viewer in its real window, for the microscope PC.
 
 The automatic tests draw in a browser that the test tool brings along. This script
-opens the Data viewer window itself, as mesoSPIM does, on the PC's own screen and
+opens the Volume Viewer window itself, as mesoSPIM does, on the PC's own screen and
 graphics card, and goes through what an operator would: a saved acquisition, a run
 followed live, a time lapse, 2D and 3D, a large acquisition, runs saved as TIFF and
 HDF5. After each step it says whether it passed, and at the end how long a frame
@@ -13,11 +13,11 @@ Run it from the folder that holds ``mesoSPIM``, in the environment mesoSPIM runs
 
 It needs no microscope and no laser, and it does not start mesoSPIM. It takes a few
 minutes, shows a window while it works, and writes what it found to
-``data_viewer_rehearsal.txt`` in the folder it was started from. The data it makes
+``volume_viewer_rehearsal.txt`` in the folder it was started from. The data it makes
 goes into a temporary folder and is deleted at the end (``--keep`` leaves it).
 
 Three things it cannot do, because they happen in mesoSPIM's own windows, stay on
-the list of checks by hand in ``docs/source/data_viewer.rst``: the writer's page in
+the list of checks by hand in ``docs/source/volume_viewer.rst``: the writer's page in
 the file-naming wizard, rows run one at a time, and the file names after a time
 lapse.
 """
@@ -579,26 +579,26 @@ def memory_advice(about: dict) -> list[str]:
     if limits[0] / 1e6 >= gpu and limits[1] / 1e6 >= max(system, 4000):
         return lines
     lines.append("If large acquisitions look coarse for long, or the volume view stays blocky, this in the configuration file would let the viewer keep more:")
-    lines.append(f"    data_viewer = {{'gpu_memory_MB': {gpu}, 'system_memory_MB': {max(system, 4000)}}}")
+    lines.append(f"    volume_viewer = {{'gpu_memory_MB': {gpu}, 'system_memory_MB': {max(system, 4000)}}}")
     lines.append("(Half of the graphics card and a fifth of the computer's memory: the camera and the writer need the rest.)")
     return lines
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="A rehearsal of the Data viewer in its real window.")
+    parser = argparse.ArgumentParser(description="A rehearsal of the Volume Viewer in its real window.")
     parser.add_argument("--tiles", type=int, default=100, help="how many tiles the large acquisition has (default 100)")
     parser.add_argument("--keep", action="store_true", help="leave the data the rehearsal made on disk")
-    parser.add_argument("--report", default="data_viewer_rehearsal.txt", help="where to write what was found")
+    parser.add_argument("--report", default="volume_viewer_rehearsal.txt", help="where to write what was found")
     args = parser.parse_args(argv)
     if not (PAGE_DIR / "index.html").is_file():
         print("The viewer's page is not built (mesoSPIM/src/mesospim_viewer/build is missing).")
         return 2
-    folder = Path(tempfile.mkdtemp(prefix="data_viewer_rehearsal_"))
-    print(f"Rehearsing the Data viewer; its data goes to {folder}\n")
+    folder = Path(tempfile.mkdtemp(prefix="volume_viewer_rehearsal_"))
+    print(f"Rehearsing the Volume Viewer; its data goes to {folder}\n")
     began = time.time()
     rehearsal = Rehearsal(folder, max(12, args.tiles))
     failed = rehearsal.run()
-    lines = [f"Data viewer rehearsal, {time.strftime('%Y-%m-%d %H:%M')}, {platform.platform()}", ""]
+    lines = [f"Volume Viewer rehearsal, {time.strftime('%Y-%m-%d %H:%M')}, {platform.platform()}", ""]
     for verdict, name, detail in rehearsal.results:
         lines.append(f"{verdict}  {name}")
         lines.append(f"      {detail}")
@@ -617,7 +617,7 @@ def main(argv: list[str] | None = None) -> int:
     lines.append(f"{passed} of {len(rehearsal.results)} checks passed, in {time.time() - began:.0f} s."
                  + ("" if not failed else " Send this file along when you report what failed."))
     lines.append("Not rehearsed, still to check by hand in mesoSPIM: the writer's page in the file-naming wizard, "
-                 "rows run one at a time, and the file names after a time lapse (docs/source/data_viewer.rst).")
+                 "rows run one at a time, and the file names after a time lapse (docs/source/volume_viewer.rst).")
     text = "\n".join(lines)
     print("\n" + text)
     try:

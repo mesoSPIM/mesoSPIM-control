@@ -1,4 +1,4 @@
-"""The Data viewer window.
+"""The Volume Viewer window.
 
     python -m mesoSPIM.src.mesospim_viewer.window /path/to/data
     python -m mesoSPIM.src.mesospim_viewer.window /path/to/Sample.ome.zarr
@@ -57,7 +57,7 @@ PAGE_ENDED = (
 PAGE_GONE = (
     "<body style='background:#1b2430;color:#d8dee9;font:15px sans-serif;padding:2em'>"
     "The picture stopped several times in a row and was not started again. "
-    "Close this window and open the Data viewer again; mesoSPIM's log says more.</body>"
+    "Close this window and open the Volume Viewer again; mesoSPIM's log says more.</body>"
 )
 
 
@@ -69,7 +69,7 @@ def make_window_class():
     DRAGGING = (events.DragEnter, events.DragMove, events.DragLeave, events.Drop)
     Signal = getattr(QtCore, "pyqtSignal", None) or QtCore.Signal
 
-    class DataViewerWindow(QtWidgets.QWidget):
+    class VolumeViewerWindow(QtWidgets.QWidget):
         """The viewer, over a data folder that is watched and any datasets opened beside it."""
 
         # The page asks from one of the server's threads; Qt answers in its own.
@@ -79,7 +79,7 @@ def make_window_class():
             super().__init__(parent)
             self._viewer = viewer or Viewer(ui="simple", gpu_memory_mb="auto", system_memory_mb="auto")
             self.library = Library(self._viewer)
-            self.setWindowTitle("Data viewer")
+            self.setWindowTitle("Volume Viewer")
             self.setAcceptDrops(True)
 
             layout = QtWidgets.QVBoxLayout(self)
@@ -223,7 +223,7 @@ def make_window_class():
                     elif item[0] == "call":
                         item[1]()
                 except Exception:  # noqa: BLE001 -- the viewer must never take the acquisition down
-                    logger.exception("the Data viewer could not take in %s", item[0])
+                    logger.exception("the Volume Viewer could not take in %s", item[0])
 
         # -- the look at the disk ------------------------------------------------------
 
@@ -256,14 +256,14 @@ def make_window_class():
             self._restarts = [at for at in self._restarts if now - at < RESTARTS_WITHIN_S] + [now]
             if len(self._restarts) > MOST_RESTARTS:
                 logger.error(
-                    "The Data viewer's page process ended again (status %s, exit code %s): %d times in %d s, "
+                    "The Volume Viewer's page process ended again (status %s, exit code %s): %d times in %d s, "
                     "so it is not started again. Close the window and open it again.",
                     int(status), exit_code, len(self._restarts), RESTARTS_WITHIN_S,
                 )
                 self.web.setHtml(PAGE_GONE)
                 return
             logger.error(
-                "The Data viewer's page process ended (status %s, exit code %s), most likely out of memory. "
+                "The Volume Viewer's page process ended (status %s, exit code %s), most likely out of memory. "
                 "The page is started again.", int(status), exit_code,
             )
             self.viewer.say(PAGE_ENDED)
@@ -312,7 +312,7 @@ def make_window_class():
                 pass
             super().closeEvent(event)
 
-    return DataViewerWindow
+    return VolumeViewerWindow
 
 
 def refusal(path: Path, error: Exception) -> str:
@@ -343,7 +343,7 @@ def is_data_folder(path: Path) -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="The Data viewer window: over a data folder that is being acquired into, "
+        description="The Volume Viewer window: over a data folder that is being acquired into, "
         "or over datasets from disk."
     )
     parser.add_argument(

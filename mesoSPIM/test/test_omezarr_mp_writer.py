@@ -7,6 +7,7 @@ Run from the repository root:
 Needs numpy, zarr>=3, psutil and indexed (what the writer itself needs); no Qt, no hardware.
 """
 import os
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -15,7 +16,9 @@ zarr = pytest.importorskip("zarr")
 
 from mesoSPIM.src.plugins.ImageWriterApi import WriteRequest, WriteImage, FinalizeImage
 from mesoSPIM.src.plugins.ImageWriters.OmeZarrWriterMP import OMEZarrWriterMP
-from mesoSPIM.src.utils.acquisitions import Acquisition, AcquisitionList
+from mesoSPIM.src.utils.acquisitions import Acquisition, AcquisitionList, stack_origin_um
+
+NO_FLIP = SimpleNamespace(ui_options={})  # a configuration that flips no stage axis
 
 PLANES, Y, X = 12, 256, 192         # frames arrive as (X, Y), as in test_omezarr_tczyx_writer.py
 CONFIG = {'ome_version': '0.5', 'shards': None, 'base_chunks': (4, 64, 64), 'target_chunks': (4, 32, 32),
@@ -32,7 +35,7 @@ def test_a_stack_is_written_and_names_its_channel(tmp_path):
     request = WriteRequest(
         uri=os.path.join(acq['folder'], acq['filename']), shape=(PLANES, Y, X), dtype='uint16', axes='ZYX',
         x_res=1.0, y_res=1.0, z_res=5.0, num_tiles=1, num_channels=1, num_rotations=1, num_shutters=1,
-        acq=acq, acq_list=acq_list, writer_config_file_values=CONFIG,
+        acq=acq, acq_list=acq_list, origin_um=stack_origin_um(acq, NO_FLIP), writer_config_file_values=CONFIG,
     )
     writer = OMEZarrWriterMP()
     writer.open(request)

@@ -13,7 +13,7 @@ export default defineConfig({
     // a data:-URL worker has no origin, so the absolute-path fetches it makes
     // for image chunks cannot resolve.
     assetsInlineLimit: 0,
-    // The Data viewer window is Qt WebEngine 5.15, Chromium 83: newer syntax is
+    // The Volume Viewer window is Qt WebEngine 5.15, Chromium 83: newer syntax is
     // rewritten for it. Newer browser features come from src/legacy_browser.js.
     target: "chrome83",
   },

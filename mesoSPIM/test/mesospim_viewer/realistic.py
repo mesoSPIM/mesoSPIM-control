@@ -7,7 +7,7 @@ copies written behind it. One tile after the other, channel by channel, frames
 at a steady rate, as a run goes. Only the specimen is pretend, and small.
 
 :func:`acquire` runs in whatever thread calls it; ``camera`` hears what
-mesoSPIM-control would tell the Data viewer (``begin``, ``plane``, ``end``,
+mesoSPIM-control would tell the Volume Viewer (``begin``, ``plane``, ``end``,
 ``finished``).
 """
 
@@ -133,7 +133,7 @@ def acquire(
 ) -> Path:
     """Acquire a run into ``root/<name>.ome.zarr`` and return that folder.
 
-    ``camera(what, ...)`` is called as mesoSPIM-control calls the Data viewer:
+    ``camera(what, ...)`` is called as mesoSPIM-control calls the Volume Viewer:
     ``("begin", Stack)`` once the writer has opened a stack's store, ``("plane",
     index, frame)`` for every frame, ``("end",)`` when the stack is acquired
     (the writer is still closing it), and ``("finished",)`` after the last.
@@ -163,7 +163,7 @@ def acquire(
                 if camera is None:
                     return
                 if first:
-                    # At the first frame, as mesoSPIM_DataViewer.Feed does: the writer has its store open.
+                    # At the first frame, as mesoSPIM_VolumeViewer.Feed does: the writer has its store open.
                     camera("begin", stack)
                     first = False
                 camera("plane", z, frame)

@@ -24,7 +24,7 @@ from .mesoSPIM_WaveformWindow import mesoSPIM_WaveformWindow
 from .mesoSPIM_ProcessorChainWindow import ProcessorChainWindow
 from .mesoSPIM_ScriptWindow import mesoSPIM_ScriptWindow # do not delete this line, it is actually used in exec()
 from .mesoSPIM_TileViewWindow import mesoSPIM_TileViewWindow
-from . import mesoSPIM_DataViewer
+from . import mesoSPIM_VolumeViewer
 from .mesoSPIM_State import mesoSPIM_StateSingleton
 from .mesoSPIM_Core import mesoSPIM_Core
 from .remote_control.gui import RemoteControlGUI
@@ -319,7 +319,7 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
         if self.waveform_window:
             self.waveform_window.close()
         self.tile_view_window.close()
-        mesoSPIM_DataViewer.close_window(self)
+        mesoSPIM_VolumeViewer.close_window(self)
         if self.scriptwindow:
             self.scriptwindow.close()
         self.close()
@@ -537,8 +537,7 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
         self.actionOpen_Webcam_Window.triggered.connect(self.open_webcam_window)
         self.actionOpen_Acquisition_Manager.triggered.connect(self.acquisition_manager_window.show)
         self.actionOpen_Tile_Overview.triggered.connect(self.tile_view_window.show)
-        self.actionOpen_Data_Viewer.triggered.connect(lambda: mesoSPIM_DataViewer.open_window(self))
-        self.actionOpen_Acquired_Dataset.triggered.connect(lambda: mesoSPIM_DataViewer.open_acquired_dataset(self))
+        self.actionOpen_Volume_Viewer.triggered.connect(lambda: mesoSPIM_VolumeViewer.open_window(self))
         self.actionCascade_windows.triggered.connect(self.cascade_all_windows)
 
         # Add Processor Chain menu item to Plugins menu
@@ -667,8 +666,8 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
         ''' Connecting state-changing buttons '''
         self.LiveButton.clicked.connect(self.run_live)
         self.SnapButton.clicked.connect(self.run_snap)
-        self.RunSelectedAcquisitionButton.clicked.connect(self.run_selected_acquisition)
-        self.RunAcquisitionListButton.clicked.connect(self.run_acquisition_list)
+        self.RunSelectedAcquisitionButton.clicked.connect(self.run_selected_acquisition_pressed)
+        self.RunAcquisitionListButton.clicked.connect(self.run_acquisition_list_pressed)
         self.StopButton.clicked.connect(self.stop_acquisition_and_timelapse)
         self.LightsheetSwitchingModeButton.clicked.connect(self.run_lightsheet_alignment_mode)
         self.VisualModeButton.clicked.connect(self.run_visual_mode)
@@ -1031,6 +1030,19 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
         self.set_progressbars_to_busy()
         self.enable_mode_control_buttons(False)
         self.enable_stop_button(True)
+
+    def run_selected_acquisition_pressed(self):
+        ''' The Run Selected Acquisition button: the operator is first asked whether to open the
+        Volume Viewer. Only a press of the button asks, not a script or the remote control. '''
+        if self.acquisition_manager_window.get_first_selected_row() is not None:
+            mesoSPIM_VolumeViewer.offer_window(self)
+        self.run_selected_acquisition()
+
+    def run_acquisition_list_pressed(self):
+        ''' The Run Acquisition List button: as run_selected_acquisition_pressed. A time lapse
+        runs the list once per time point and does not ask. '''
+        mesoSPIM_VolumeViewer.offer_window(self)
+        self.run_acquisition_list()
 
     def run_selected_acquisition(self):
         row = self.acquisition_manager_window.get_first_selected_row()

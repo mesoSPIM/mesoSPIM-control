@@ -18,7 +18,7 @@ When the stack is complete on disk the page is given the real data in its
 place (``watch.py`` does the hand-over).
 
 Nothing here knows about Qt or about mesoSPIM-control's classes:
-``mesoSPIM_DataViewer.py`` turns the microscope's signals into
+``mesoSPIM_VolumeViewer.py`` turns the microscope's signals into
 :class:`Stack` descriptions and frames.
 """
 

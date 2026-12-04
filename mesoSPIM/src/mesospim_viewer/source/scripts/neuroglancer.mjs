@@ -13,7 +13,7 @@
  *    copies such a stub as it is, a browser cannot resolve it, the worker
  *    never starts and the picture never fills in. So both are compiled here
  *    with esbuild into self-contained files at the page's root, made for the
- *    Data viewer window's Qt WebEngine 5.15 (Chromium 83) with the shims of
+ *    Volume Viewer window's Qt WebEngine 5.15 (Chromium 83) with the shims of
  *    src/legacy_browser.js put first, and the engine is pointed at them. The
  *    chunk worker asks for "../async_computation.bundle.js" next to itself,
  *    which from the root is the root.

@@ -3,7 +3,7 @@
     python -m mesoSPIM.src.mesospim_viewer.demo            # four small tiles in a browser
     python -m mesoSPIM.src.mesospim_viewer.demo --no-open  # just serve, print the address
     python -m mesoSPIM.src.mesospim_viewer.demo --live     # a run being acquired, followed live
-    python -m mesoSPIM.src.mesospim_viewer.demo --live --window    # the same in the Data viewer window (Qt)
+    python -m mesoSPIM.src.mesospim_viewer.demo --live --window    # the same in the Volume Viewer window (Qt)
     python -m mesoSPIM.src.mesospim_viewer.demo --live --from-disk # followed from disk alone, without the camera's frames
 
 The plain demo writes four two-channel tiles with numpy alone, two by two with
@@ -413,7 +413,7 @@ def acquire(
     Stack after stack -- tile by tile, channel by channel -- frames are pushed at
     ``frames_per_s`` into the writer the ``MP_OME_Zarr_TCZYX_Writer`` uses, set up
     as that plugin sets it up. ``feed`` is told what mesoSPIM-control tells the
-    Data viewer: ``begin_stack``, ``add_plane`` for every other frame,
+    Volume Viewer: ``begin_stack``, ``add_plane`` for every other frame,
     ``end_stack``, and ``end_run`` (a :class:`~.watch.Library`, or the window).
     """
     import zarr
@@ -566,7 +566,7 @@ def main(argv: list[str] | None = None) -> int:
         help="acquire a run with the microscope's own writer and follow it as mesoSPIM-control would",
     )
     parser.add_argument(
-        "--window", action="store_true", help="with --live: the Qt Data viewer window"
+        "--window", action="store_true", help="with --live: the Qt Volume Viewer window"
     )
     parser.add_argument(
         "--from-disk",

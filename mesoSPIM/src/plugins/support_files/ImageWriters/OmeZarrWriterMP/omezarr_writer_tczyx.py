@@ -71,7 +71,7 @@ def when_free(action, tries: int = 100, pause: float = 0.05):
     """Run ``action``, which replaces one of the store's small description files, and
     try again for a few seconds if the file is in use.
 
-    A store that already holds a stack is being read by other programs, the Data viewer
+    A store that already holds a stack is being read by other programs, the Volume Viewer
     among them. On Windows a file cannot be replaced at the instant another program has
     it open, and the attempt fails with PermissionError. Such a read takes a fraction of
     a millisecond, so waiting a moment and trying again succeeds. Without this, a new
@@ -213,7 +213,7 @@ def init_ome_zarr_tczyx(spec: PyramidSpec, path, tczyx: TCZYX,
 
     if not all(fresh):
         # The store notes the stack that is begun in it. This writes the store's description
-        # file anew, and that is the point: a program watching the folder (the Data viewer)
+        # file anew, and that is the point: a program watching the folder (the Volume Viewer)
         # sees from that one small file that the store is being written again. Otherwise it
         # would have to list all of the store's folders to find out, or it would miss a
         # stack acquired a second time, which changes neither the store's shape nor its

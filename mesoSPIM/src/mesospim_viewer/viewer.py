@@ -111,7 +111,7 @@ class Viewer:
                     if found is not None:
                         self._system_mb = found
                         memory["system"] = found * 1_000_000
-                        logger.info("The Data viewer keeps up to %d MB of image data in the computer's memory.", found)
+                        logger.info("The Volume Viewer keeps up to %d MB of image data in the computer's memory.", found)
                 continue
             if isinstance(megabytes, str) or not megabytes > 0:
                 raise ValueError(
@@ -147,7 +147,7 @@ class Viewer:
         found = card_mb(renderer)
         if found is None:
             logger.info(
-                "The Data viewer keeps its own limit of %d MB on the graphics card: the page draws on %r, "
+                "The Volume Viewer keeps its own limit of %d MB on the graphics card: the page draws on %r, "
                 "and how much memory that has is not known here.", ENGINE_GPU_MB, renderer,
             )
             return {}
@@ -158,11 +158,11 @@ class Viewer:
         megabytes = min(megabytes, int(self._system_mb // 2))
         if megabytes <= ENGINE_GPU_MB:
             logger.info(
-                "The Data viewer keeps its own limit of %d MB on the graphics card (%s): "
+                "The Volume Viewer keeps its own limit of %d MB on the graphics card (%s): "
                 "the computer's memory leaves no room for more.", ENGINE_GPU_MB, name,
             )
             return {}
-        logger.info("The Data viewer keeps up to %d MB of image data on the graphics card (%s).", megabytes, name)
+        logger.info("The Volume Viewer keeps up to %d MB of image data on the graphics card (%s).", megabytes, name)
         return {"gpu": megabytes * 1_000_000}
 
     # -- lifetime --------------------------------------------------------------

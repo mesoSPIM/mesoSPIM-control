@@ -12,7 +12,7 @@ import logging
 logger = logging.getLogger(__name__)
 import sys
 from PyQt5 import QtCore
-from .utils.acquisitions import AcquisitionList, Acquisition
+from .utils.acquisitions import AcquisitionList, Acquisition, stack_origin_um
 from .utils.utility_functions import write_line, gb_size_of_array_shape, replace_with_underscores, log_cpu_core, timed
 from .plugins.ImageWriterApi import WriteRequest, WriteImage, FinalizeImage
 from .plugins.utils import get_image_writer_from_name, get_image_writer_class_from_name, resolve_image_writer_name
@@ -201,6 +201,7 @@ class mesoSPIM_ImageWriter(QtCore.QObject):
             num_shutters = acq_list.get_n_shutter_configs(),
             acq = acq,
             acq_list = acq_list,
+            origin_um = stack_origin_um(acq, self.cfg),
             writer_config_file_values = writer_config_file_values
         )
 

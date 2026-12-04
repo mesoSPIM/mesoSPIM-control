@@ -16,7 +16,7 @@ import npy2bdv
 
 class H5BDVWriter(ImageWriter):
     '''
-    Write Tiles in Big Data Viewer .h5 format
+    Write Tiles in Big Volume Viewer .h5 format
 
     H5_BDV_Writer plugin parameters, if this format is used for data saving (optional).
     Downsampling and compression may slow down writing by 5x - 10x, use with caution.

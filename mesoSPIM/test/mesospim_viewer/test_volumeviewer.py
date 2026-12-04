@@ -1,6 +1,6 @@
 """What mesoSPIM-control tells the viewer about the stack it is about to acquire.
 
-``mesoSPIM_DataViewer.py`` is all the control software holds of the viewer. Two
+``mesoSPIM_VolumeViewer.py`` is all the control software holds of the viewer. Two
 of its helpers are plain functions, tested here with stand-ins for the Core,
 the acquisition and the acquisition list: which time point a file name of a
 time lapse names, and the description of a stack (``describe_stack``) the
@@ -16,13 +16,14 @@ from types import SimpleNamespace
 
 import pytest
 
-pytest.importorskip("PyQt5", reason="mesoSPIM_DataViewer is part of the PyQt5 application")
+pytest.importorskip("PyQt5", reason="mesoSPIM_VolumeViewer is part of the PyQt5 application")
 
-from mesoSPIM.src.mesoSPIM_DataViewer import (  # noqa: E402
+from mesoSPIM.src.mesoSPIM_VolumeViewer import (  # noqa: E402
     Feed,
     acquisition_folder,
     close_window,
     describe_stack,
+    offer_window,
     time_point_of,
 )
 from mesoSPIM.src.mesospim_viewer import Stack  # noqa: E402
@@ -113,9 +114,23 @@ def test_a_stack_is_described_by_what_the_writers_save():
     assert (stack.channel, stack.channels, stack.channel_index) == ("561", ("488", "561"), 1)
     assert stack.planes == 200 and stack.frame == (2048, 2304)
     assert stack.voxel_um == (5.0, 3.26, 3.26), "the z step and the pixel size of the zoom"
-    assert stack.origin_um == (100.0, 0.0, 1500.0), "z start, then the stage's y and x"
+    assert stack.origin_um == (100.0, 0.0, 1500.0), "z start, then y and x, as the writers save them"
     assert (stack.tile, stack.tiles) == ("Tile 2", 2)
     assert stack.time_point == 0
+
+
+def test_the_preview_and_the_map_lie_where_the_writers_save_the_tile():
+    """On a microscope whose x and y buttons are flipped, the writers save a tile with those
+    axes the other way round (``stack_origin_um``). The stack shown from the camera, and the
+    map of the tiles, use the same place, so nothing jumps when the tile is read from disk."""
+    core = a_core()
+    core.cfg.ui_options = {"flip_XYZFT_button_polarity": (True, True, False, False, False)}
+    rows = AcquisitionList([a_row("brain.ome.zarr", x=1500.0, y=-200.0), a_row("brain.ome.zarr", x=0.0, y=-200.0)])
+    stack = describe_stack(core, rows[0], rows, (2048, 2304))
+    assert stack.origin_um == (100.0, 200.0, -1500.0)
+    places = dict(stack.places)
+    assert places["Tile 1"][0] == -1500.0 and places["Tile 1"][2] == 200.0, "x low and y low of the first tile"
+    assert places["Tile 2"][0] == 0.0, "the tile with the smaller stage x lies further along x"
 
 
 def test_a_run_saved_as_tiff_has_a_preview_and_no_place_on_disk():
@@ -316,7 +331,7 @@ def test_the_watched_folder_is_the_one_the_acquisition_list_saves_into():
 
 
 class Window:
-    """The Data viewer window as the feed sees it: it notes what it is told."""
+    """The Volume Viewer window as the feed sees it: it notes what it is told."""
 
     def __init__(self, visible: bool = True) -> None:
         self.visible = visible
@@ -339,7 +354,7 @@ def a_feed(window=None, time_point=None, **core) -> SimpleNamespace:
     """What ``Feed``'s methods read of the feed, without the signals it listens to.
     ``time_point`` is the time point of a time lapse the Core last announced."""
     feed = SimpleNamespace(
-        main_window=SimpleNamespace(data_viewer_window=window),
+        main_window=SimpleNamespace(volume_viewer_window=window),
         core=SimpleNamespace(**core),
         pending=("an acquisition", "its list"),
         running=True,
@@ -432,48 +447,96 @@ def core_with_pixels(core: SimpleNamespace) -> SimpleNamespace:
 def test_the_configuration_may_set_how_much_memory_the_viewer_uses():
     """A computer with a large graphics card can show a large acquisition in finer detail
     if the viewer is allowed to keep more of it at hand. The limits are in megabytes."""
-    from mesoSPIM.src.mesoSPIM_DataViewer import viewer_settings
+    from mesoSPIM.src.mesoSPIM_VolumeViewer import viewer_settings
 
-    cfg = SimpleNamespace(data_viewer={'gpu_memory_MB': 4000, 'system_memory_MB': 8000})
+    cfg = SimpleNamespace(volume_viewer={'gpu_memory_MB': 4000, 'system_memory_MB': 8000})
     assert viewer_settings(cfg) == {'gpu_memory_mb': 4000.0, 'system_memory_mb': 8000.0}
-    assert viewer_settings(SimpleNamespace(data_viewer={'gpu_memory_MB': 2500})) == {
+    assert viewer_settings(SimpleNamespace(volume_viewer={'gpu_memory_MB': 2500})) == {
         'gpu_memory_mb': 2500.0, 'system_memory_mb': 'auto'}, "what is left out is the viewer's to choose"
 
 
 def test_a_configuration_that_says_nothing_leaves_the_choice_to_the_viewer():
-    """Most configurations say nothing about the Data viewer. The viewer then looks at
+    """Most configurations say nothing about the Volume Viewer. The viewer then looks at
     what the computer has and takes a modest share of it."""
-    from mesoSPIM.src.mesoSPIM_DataViewer import viewer_settings
+    from mesoSPIM.src.mesoSPIM_VolumeViewer import viewer_settings
 
     chosen = {'gpu_memory_mb': 'auto', 'system_memory_mb': 'auto'}
     assert viewer_settings(SimpleNamespace()) == chosen
-    assert viewer_settings(SimpleNamespace(data_viewer={})) == chosen
-    assert viewer_settings(SimpleNamespace(data_viewer=None)) == chosen
+    assert viewer_settings(SimpleNamespace(volume_viewer={})) == chosen
+    assert viewer_settings(SimpleNamespace(volume_viewer=None)) == chosen
     assert viewer_settings(None) == chosen
 
 
 def test_a_memory_limit_that_is_no_number_is_passed_over_and_said_in_the_log(caplog):
-    """A slip in the configuration file must not keep the Data viewer from opening."""
+    """A slip in the configuration file must not keep the Volume Viewer from opening."""
     import logging
-    from mesoSPIM.src.mesoSPIM_DataViewer import viewer_settings
+    from mesoSPIM.src.mesoSPIM_VolumeViewer import viewer_settings
 
-    cfg = SimpleNamespace(data_viewer={'gpu_memory_MB': 'lots', 'system_memory_MB': -5})
+    cfg = SimpleNamespace(volume_viewer={'gpu_memory_MB': 'lots', 'system_memory_MB': -5})
     with caplog.at_level(logging.WARNING):
         assert viewer_settings(cfg) == {'gpu_memory_mb': 'auto', 'system_memory_mb': 'auto'}
     assert "gpu_memory_MB" in caplog.text and "system_memory_MB" in caplog.text
 
 
+# -- the question when a Run button is pressed --------------------------------------------------
+
+
+def asked(monkeypatch, answer):
+    """Stand in for the question box and for opening the window; returns what was asked and opened."""
+    from PyQt5 import QtWidgets
+
+    from mesoSPIM.src import mesoSPIM_VolumeViewer
+
+    seen = SimpleNamespace(questions=[], opened=[])
+
+    def question(parent, title, text, *more):
+        seen.questions.append((title, text))
+        return answer
+
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", question)
+    monkeypatch.setattr(mesoSPIM_VolumeViewer, "open_window", seen.opened.append)
+    return seen
+
+
+def test_a_run_button_asks_whether_to_open_the_volume_viewer_and_opens_it_on_yes(monkeypatch):
+    pytest.importorskip("PyQt5.QtWebEngineWidgets")
+    from PyQt5 import QtWidgets
+
+    seen = asked(monkeypatch, QtWidgets.QMessageBox.Yes)
+    main_window = SimpleNamespace()
+    offer_window(main_window)
+    assert [title for title, _text in seen.questions] == ["Volume Viewer"]
+    assert seen.opened == [main_window]
+
+
+def test_answering_no_leaves_the_volume_viewer_closed(monkeypatch):
+    pytest.importorskip("PyQt5.QtWebEngineWidgets")
+    from PyQt5 import QtWidgets
+
+    seen = asked(monkeypatch, QtWidgets.QMessageBox.No)
+    offer_window(SimpleNamespace())
+    assert len(seen.questions) == 1 and seen.opened == []
+
+
+def test_nothing_is_asked_when_the_volume_viewer_is_open_already(monkeypatch):
+    from PyQt5 import QtWidgets
+
+    seen = asked(monkeypatch, QtWidgets.QMessageBox.Yes)
+    offer_window(SimpleNamespace(volume_viewer_window=SimpleNamespace(isVisible=lambda: True)))
+    assert seen.questions == [] and seen.opened == []
+
+
 # -- closing mesoSPIM ----------------------------------------------------------------------------
 
 
-def test_closing_mesospim_closes_the_data_viewer_with_it():
-    """A window of its own, the Data viewer left open would keep mesoSPIM running
+def test_closing_mesospim_closes_the_volume_viewer_with_it():
+    """A window of its own, the Volume Viewer left open would keep mesoSPIM running
     after File > Exit has closed every other window."""
     window = Window()
-    close_window(SimpleNamespace(data_viewer_window=window))
+    close_window(SimpleNamespace(volume_viewer_window=window))
     assert window.told == ["close"]
 
 
-def test_closing_mesospim_with_no_data_viewer_open_is_fine():
+def test_closing_mesospim_with_no_volume_viewer_open_is_fine():
     close_window(SimpleNamespace())
-    close_window(SimpleNamespace(data_viewer_window=None))
+    close_window(SimpleNamespace(volume_viewer_window=None))

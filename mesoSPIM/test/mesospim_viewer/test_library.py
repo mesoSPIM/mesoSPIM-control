@@ -1,4 +1,4 @@
-"""What the Data viewer shows, without the window: the library of acquisitions.
+"""What the Volume Viewer shows, without the window: the library of acquisitions.
 
 :class:`Library` holds the list the panel shows -- the acquisitions of the
 folder the microscope writes into, and whatever the operator opened from disk --

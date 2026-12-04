@@ -1,11 +1,10 @@
 """
-The Data viewer: one window for looking at data, in the View menu.
+The Volume Viewer: one window for looking at data, in the View menu.
 
-* **Open Data Viewer** opens the window, or brings it to the front. It watches the
-  folder the acquisition list saves into: the newest acquisition is shown, and one
-  that starts is shown in its place, plane by plane as the camera delivers it.
-* **Open Dataset in Data Viewer...** asks for a dataset on disk and shows it in the
-  same window, beside whatever is there.
+**Open Volume Viewer** opens the window, or brings it to the front. It watches the
+folder the acquisition list saves into: the newest acquisition is shown, and one
+that starts is shown in its place, plane by plane as the camera delivers it. A
+dataset on disk is opened from the window itself, with its **Open…** button.
 
 The window itself is the ``mesospim_viewer`` package beside this module, a
 neuroglancer page driven from Python. From disk it reads OME-Zarr, as the
@@ -14,12 +13,12 @@ OME-Zarr writers save it. The stack that is being acquired is shown from the
 camera's frames, whatever format the run is saved in.
 
 This module is all mesoSPIM-control holds of it: two lines in mesoSPIM_Control.py
-call ``prepare_qt`` before the QApplication exists, the two menu actions call
-``open_window`` and ``open_acquired_dataset``, and ``Feed`` listens to four signals
+call ``prepare_qt`` before the QApplication exists, the menu action calls
+``open_window``, and ``Feed`` listens to four signals
 the Core and the camera already emit. Nothing in the acquisition waits for the
 viewer: a frame is handed over as a thinned-out copy and the rest happens in the
 viewer's own threads. PyQtWebEngine is installed with mesoSPIM-control; if it is
-missing all the same, the menu entries say how to get it instead of failing.
+missing all the same, the menu entry says how to get it instead of failing.
 """
 import logging
 import os
@@ -28,10 +27,12 @@ from pathlib import Path
 
 from PyQt5 import QtCore, QtWidgets
 
+from .utils.acquisitions import stack_origin_um
+
 logger = logging.getLogger(__name__)
 
 INSTALL_HINT = (
-    "The Data viewer needs PyQtWebEngine, the web view for PyQt5. Install it into the\n"
+    "The Volume Viewer needs PyQtWebEngine, the web view for PyQt5. Install it into the\n"
     "mesoSPIM Python environment and restart mesoSPIM:\n"
     "    pip install PyQtWebEngine==5.15.7"
 )
@@ -55,7 +56,7 @@ def prepare_qt() -> None:
         QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_ShareOpenGLContexts, True)
         from PyQt5 import QtWebEngineWidgets  # noqa: F401
     except ImportError:
-        logger.debug("PyQtWebEngine is not installed; the Data viewer will not be available")
+        logger.debug("PyQtWebEngine is not installed; the Volume Viewer will not be available")
 
 
 def acquisition_folder(main_window) -> str | None:
@@ -82,10 +83,10 @@ def _window_class(main_window):
 
 
 def viewer_settings(cfg) -> dict:
-    """What the microscope's configuration file says about the Data viewer, as the
+    """What the microscope's configuration file says about the Volume Viewer, as the
     settings the viewer takes.
 
-    The configuration may hold a ``data_viewer`` section. Two entries are read from it,
+    The configuration may hold a ``volume_viewer`` section. Two entries are read from it,
     both optional and both in megabytes: ``gpu_memory_MB``, how much image data the
     viewer may keep on the graphics card, and ``system_memory_MB``, how much it may keep
     in the computer's memory.
@@ -95,7 +96,7 @@ def viewer_settings(cfg) -> dict:
     more than 4000 and 8000 MB. An entry that is not a positive number is passed over
     with a warning in the log, and the viewer chooses for it as well.
     """
-    section = getattr(cfg, 'data_viewer', None)
+    section = getattr(cfg, 'volume_viewer', None)
     if not isinstance(section, dict):
         section = {}
     settings = {'gpu_memory_mb': 'auto', 'system_memory_mb': 'auto'}
@@ -109,14 +110,14 @@ def viewer_settings(cfg) -> dict:
         if megabytes > 0:
             settings[setting] = megabytes
         else:
-            logger.warning(f"data_viewer['{key}'] in the configuration is {section[key]!r}, which is not a "
-                           f"positive number of megabytes. The Data viewer chooses the limit itself.")
+            logger.warning(f"volume_viewer['{key}'] in the configuration is {section[key]!r}, which is not a "
+                           f"positive number of megabytes. The Volume Viewer chooses the limit itself.")
     return settings
 
 
 def open_window(main_window):
-    """Open the Data viewer, or bring the one already open to the front."""
-    window = getattr(main_window, 'data_viewer_window', None)
+    """Open the Volume Viewer, or bring the one already open to the front."""
+    window = getattr(main_window, 'volume_viewer_window', None)
     if window is not None and window.isVisible():
         window.watch(acquisition_folder(main_window))  # the list may save somewhere else by now
         window.raise_()
@@ -131,43 +132,46 @@ def open_window(main_window):
     window = window_class(acquisition_folder(main_window), viewer=viewer)
     window.resize(1280, 820)
     window.show()
-    main_window.data_viewer_window = window
-    feed = getattr(main_window, 'data_viewer_feed', None)
+    main_window.volume_viewer_window = window
+    feed = getattr(main_window, 'volume_viewer_feed', None)
     if feed is None:
         try:
-            main_window.data_viewer_feed = Feed(main_window)
+            main_window.volume_viewer_feed = Feed(main_window)
         except Exception:
             # Without the feed the window still follows the acquisition from disk.
-            logger.exception('The Data viewer could not be connected to the camera')
+            logger.exception('The Volume Viewer could not be connected to the camera')
     return window
+
+
+def offer_window(main_window) -> None:
+    """Ask the operator, who has just pressed a Run button, whether to open the Volume
+    Viewer for the acquisition that is about to start, and open it on Yes.
+
+    Nothing is asked when the window is open already, or when PyQtWebEngine is not
+    installed: there is then nothing to offer. The acquisition starts whatever the answer.
+    """
+    window = getattr(main_window, 'volume_viewer_window', None)
+    if window is not None and window.isVisible():
+        return
+    try:
+        from PyQt5 import QtWebEngineWidgets  # noqa: F401
+    except ImportError:
+        return
+    answer = QtWidgets.QMessageBox.question(
+        main_window, 'Volume Viewer',
+        'Open the Volume Viewer to watch this acquisition as it is acquired?',
+        QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.Yes,
+    )
+    if answer == QtWidgets.QMessageBox.Yes:
+        open_window(main_window)
 
 
 def close_window(main_window):
-    """Close the Data viewer with mesoSPIM: a window of its own, left open it would keep
+    """Close the Volume Viewer with mesoSPIM: a window of its own, left open it would keep
     the program running after File > Exit has closed every other window."""
-    window = getattr(main_window, 'data_viewer_window', None)
+    window = getattr(main_window, 'volume_viewer_window', None)
     if window is not None:
         window.close()
-
-
-def open_acquired_dataset(main_window, path: str | None = None):
-    """Ask for a dataset on disk and show it in the Data viewer, beside what it shows.
-
-    The dataset can be one ``.ome.zarr`` tile, one ``.ome.zarr`` acquisition holding
-    tiles, a data folder holding acquisitions (each is listed, the newest is shown), or
-    a run saved as TIFF, raw or HDF5 (any one of its files). If the folder holds none of
-    these, the viewer says so on its picture. Returns the window, or None.
-
-    Without a ``path`` the window asks, first whether it is a folder or a file, because
-    the system's dialog can offer only one kind at a time.
-    """
-    window = open_window(main_window)
-    if window is not None:
-        if path is None:
-            window.ask_and_open()
-        else:
-            window.open(path)
-    return window
 
 
 def time_point_of(filename: str) -> int:
@@ -190,8 +194,8 @@ def describe_stack(core, acq, acq_list, frame_shape):
     mesoSPIM-control knows about it: a ``mesospim_viewer.Stack``.
 
     Sizes and positions are the ones the image writers save (the pixel size of the
-    zoom, the z step, the stage position), so the preview sits exactly where the tile
-    on disk will.
+    zoom, the z step, the place ``stack_origin_um`` gives), so the preview sits exactly
+    where the tile on disk will.
     """
     from mesoSPIM.src.mesospim_viewer import Stack
 
@@ -254,7 +258,7 @@ def describe_stack(core, acq, acq_list, frame_shape):
         planes=int(acq.get_image_count()),
         frame=(int(frame_shape[0]), int(frame_shape[1])),
         voxel_um=(float(acq['z_step']), pixel, pixel),
-        origin_um=(float(acq['z_start']), float(acq['y_pos']), float(acq['x_pos'])),
+        origin_um=stack_origin_um(acq, core.cfg),
         time_point=time_point_of(acq['filename']) if (shared or store is None) else 0,
         tile=f'Tile {tile + 1}',
         tiles=tiles,
@@ -270,7 +274,7 @@ def tile_places(core, rows, frame_shape) -> tuple:
     """Where every tile of a run lies, from the acquisition table: for each tile its name
     and its extent in micrometres (x low, x high, y low, y high, z low, z high).
 
-    The Data viewer draws a small map of the tiles from this, so that the operator sees
+    The Volume Viewer draws a small map of the tiles from this, so that the operator sees
     the whole run laid out from its first stack on, with the tiles still to come. A row
     that cannot be read (an unknown zoom, say) is left out; the map then shows that tile
     once it is acquired.
@@ -290,7 +294,7 @@ def tile_places(core, rows, frame_shape) -> tuple:
             if not first_row_of_its_tile:
                 continue
             pixel = float(core.cfg.pixelsize[row['zoom']])
-            x, y, z = float(row['x_pos']), float(row['y_pos']), float(row['z_start'])
+            z, y, x = stack_origin_um(row, core.cfg)
             depth = int(row.get_image_count()) * float(row['z_step'])
             places[name] = (
                 round(x, 6), round(x + int(frame_shape[1]) * pixel, 6),
@@ -303,7 +307,7 @@ def tile_places(core, rows, frame_shape) -> tuple:
 
 
 class Feed(QtCore.QObject):
-    """Hands the camera's frames to the Data viewer while a stack is acquired.
+    """Hands the camera's frames to the Volume Viewer while a stack is acquired.
 
     Four signals mesoSPIM-control already has are listened to, all in the GUI thread:
 
@@ -314,7 +318,7 @@ class Feed(QtCore.QObject):
     * ``Core.sig_end_image_series``: the stack is acquired;
     * ``Core.sig_finished``: the whole run is over (in a time lapse, a time point).
 
-    With no Data viewer window open, each of them returns at once.
+    With no Volume Viewer window open, each of them returns at once.
     """
 
     def __init__(self, main_window) -> None:
@@ -332,7 +336,7 @@ class Feed(QtCore.QObject):
         self.core.sig_run_timepoint.connect(self.on_time_point, type=QtCore.Qt.QueuedConnection)
 
     def window(self):
-        window = getattr(self.main_window, 'data_viewer_window', None)
+        window = getattr(self.main_window, 'volume_viewer_window', None)
         return window if window is not None and window.isVisible() else None
 
     def on_prepare(self, acq, acq_list) -> None:
@@ -363,7 +367,7 @@ class Feed(QtCore.QObject):
             window.add_plane(index, frame)
         except Exception:
             # The viewer must never take the acquisition down with it.
-            logger.exception('The Data viewer could not take in a frame')
+            logger.exception('The Volume Viewer could not take in a frame')
             self.pending = None
             self.running = False
 

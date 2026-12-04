@@ -107,7 +107,7 @@ Each tile subgroup holds one channel as a ``(z, y, x)`` image. So that other
 software can tell the channels apart without reading the file names, each
 subgroup also carries an ``omero`` block with that one channel: its laser line
 as the label (for example ``"488"``) and a matching false colour. The
-:doc:`Data viewer <data_viewer>` reads it to show each channel as its own row.
+:doc:`Volume Viewer <volume_viewer>` reads it to show each channel as its own row.
 Data written before this was added has no ``omero`` block.
 
 .. note::
@@ -168,15 +168,22 @@ group, at ``Mag{mag}_Tile{tile}_Sh{shutter}_Rot{rot}.ome.zarr``. Every channel
 of a tile is one index along ``c``, and every time point of a timelapse is
 appended along ``t`` of the same store -- the ``_Time###`` suffix mesoSPIM puts
 on file names between time points is read for ``t`` and stripped from the path.
-Channel names and colours go into the ``omero`` block, the stage position into
-the coordinate transformations. A viewer opens each tile as one multichannel,
+Channel names and colours go into the ``omero`` block, the place of the tile
+into the coordinate transformations, as a ``translation`` in micrometres. It is
+the stage position at the start of the stack, in the coordinate system the
+operator works in: an axis whose buttons are flipped in the configuration
+(``flip_XYZFT_button_polarity`` in ``ui_options``) is saved with the other
+sign, x and y as the Tile View window draws the tiles; z is saved as the stage
+reports it. The ``MP_OME_Zarr_Writer`` saves the same translation. On such a
+microscope the saved x or y therefore has the opposite sign of the stage
+read-out, which the ``_meta.txt`` beside the data keeps as it was. A viewer opens each tile as one multichannel,
 multi-time-point image.
 
 Every channel has a colour and a contrast in the ``omero`` block, because the
 OME-Zarr rules ask for both and programs that check a file refuse one without
 them. The usual laser lines have fixed colours; any other line gets one from
 its wavelength. The contrast is written as the whole range of the data (0 to
-65535), which only says that nobody has chosen one yet. The Data viewer reads
+65535), which only says that nobody has chosen one yet. The Volume Viewer reads
 it that way and sets the contrast itself.
 
 Besides the full-resolution data, a store holds smaller copies of it, each
@@ -241,7 +248,7 @@ Not supported by this writer: the BigStitcher XML and ``write_cache``.
    Every stack that is begun in a store that is already there is noted in the
    store's attributes, under ``mesospim_last_stack``, with its time point, its
    channel and the time it began. The note is how a program that watches the
-   folder, such as the Data viewer, learns from one small file that the store
+   folder, such as the Volume Viewer, learns from one small file that the store
    is being written again.
 
    A stack that ends early is marked in the store itself. Everything after its

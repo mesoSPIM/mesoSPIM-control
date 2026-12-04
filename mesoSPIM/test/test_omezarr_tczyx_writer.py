@@ -11,6 +11,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -19,7 +20,9 @@ zarr = pytest.importorskip("zarr")
 
 from mesoSPIM.src.plugins.ImageWriterApi import WriteRequest, WriteImage, FinalizeImage
 from mesoSPIM.src.plugins.ImageWriters.OmeZarrWriterMPTCZYX import OMEZarrWriterMPTCZYX
-from mesoSPIM.src.utils.acquisitions import Acquisition, AcquisitionList
+from mesoSPIM.src.utils.acquisitions import Acquisition, AcquisitionList, stack_origin_um
+
+NO_FLIP = SimpleNamespace(ui_options={})  # a configuration that flips no stage axis
 
 PLANES, Y, X = 20, 256, 192         # small, but big enough for a second pyramid level; frames arrive as (X, Y)
 # The writers store a frame as it arrives: the store's y is the request's X and its x the request's Y
@@ -47,7 +50,7 @@ def frame(t: int, c: int, tile: int, z: int) -> np.ndarray:
     return np.full((X, Y), value, dtype=np.uint16)
 
 
-def write_time_point(folder: Path, time_index: int, config: dict) -> None:
+def write_time_point(folder: Path, time_index: int, config: dict, cfg=NO_FLIP) -> None:
     """Drive the plugin the way mesoSPIM_ImageWriter does: a fresh writer per time point,
     open/write_frame/finalize per stack."""
     acq_list = acquisition_list(folder, time_index)
@@ -61,7 +64,7 @@ def write_time_point(folder: Path, time_index: int, config: dict) -> None:
             x_res=1.0, y_res=1.0, z_res=5.0, unit='microns',
             num_tiles=acq_list.get_n_tiles(), num_channels=acq_list.get_n_lasers(),
             num_rotations=acq_list.get_n_angles(), num_shutters=acq_list.get_n_shutter_configs(),
-            acq=acq, acq_list=acq_list, writer_config_file_values=config,
+            acq=acq, acq_list=acq_list, origin_um=stack_origin_um(acq, cfg), writer_config_file_values=config,
         )
         writer.open(req)
         for z in range(PLANES):
@@ -129,6 +132,43 @@ def test_two_time_points_of_two_tiles_and_channels(tmp_path, config):
         assert level1[1, 1].max() > 0, "the coarser level was written for the last stack too"
 
 
+def test_a_tile_is_saved_where_the_operator_sees_it(tmp_path):
+    """The translation of a tile is its place in the operator's coordinate system: an axis
+    whose buttons are flipped in the configuration is saved with the other sign, as the
+    Tile View draws it. Saved as the stage reports it, the tiles of a microscope with
+    flipped axes lay mirrored against each other in every viewer."""
+    flipped = SimpleNamespace(ui_options={'flip_XYZFT_button_polarity': (True, True, False, False, False)})
+    write_time_point(tmp_path, 0, {'base_chunks': (8, 64, 64), 'target_chunks': (8, 32, 32)}, cfg=flipped)
+    acquisition = tmp_path / 'Sample.ome.zarr'
+    for tile, store in enumerate(sorted(p.name for p in acquisition.iterdir() if p.is_dir())):
+        ome = dict(zarr.open_group(acquisition / store, mode='r').attrs)['ome']
+        translation = ome['multiscales'][0]['datasets'][0]['coordinateTransformations'][1]['translation']
+        assert translation == [0.0, 0.0, 10.0, -TILES[tile][1], -TILES[tile][0]]
+
+
+def test_the_place_of_a_stack_follows_the_flipped_axes_of_the_configuration():
+    row = Acquisition(x_pos=100.0, y_pos=200.0, z_start=10.0, z_end=20.0, z_step=5.0)
+    def place(*flips):
+        return stack_origin_um(row, SimpleNamespace(ui_options={'flip_XYZFT_button_polarity': flips}))
+    assert stack_origin_um(row, NO_FLIP) == (10.0, 200.0, 100.0), "no setting: as the stage reports it"
+    assert place(False, False, False, False, False) == (10.0, 200.0, 100.0)
+    assert place(True, False, False, False, False) == (10.0, 200.0, -100.0)
+    assert place(False, True, False, False, False) == (10.0, -200.0, 100.0)
+    assert place(True, True, True, False, False) == (10.0, -200.0, -100.0), "z is the start of the stack as it is"
+
+
+def test_a_request_that_does_not_say_where_the_stack_lies_is_refused(tmp_path):
+    acq_list = acquisition_list(tmp_path, 0)
+    acq = acq_list[0]
+    req = WriteRequest(
+        uri=os.path.join(acq['folder'], acq['filename']), shape=(PLANES, Y, X), dtype='uint16', axes='ZYX',
+        x_res=1.0, y_res=1.0, z_res=5.0, num_tiles=2, num_channels=2, num_rotations=1, num_shutters=1,
+        acq=acq, acq_list=acq_list, writer_config_file_values={'base_chunks': (8, 64, 64), 'target_chunks': (8, 32, 32)},
+    )
+    with pytest.raises(AssertionError, match="origin_um"):
+        OMEZarrWriterMPTCZYX().open(req)
+
+
 def test_the_time_suffix_is_read_and_stripped():
     split = OMEZarrWriterMPTCZYX.split_time_index
     # mesoSPIM's own placing of the mark, before the last suffix
@@ -158,7 +198,7 @@ def test_a_shard_deeper_than_a_chunk_is_refused(tmp_path):
     req = WriteRequest(
         uri=os.path.join(acq['folder'], acq['filename']), shape=(PLANES, Y, X), dtype='uint16', axes='ZYX',
         x_res=1.0, y_res=1.0, z_res=5.0, num_tiles=2, num_channels=2, num_rotations=1, num_shutters=1,
-        acq=acq, acq_list=acq_list,
+        acq=acq, acq_list=acq_list, origin_um=stack_origin_um(acq, NO_FLIP),
         writer_config_file_values={'shards': (16, 192, 256), 'base_chunks': (8, 64, 64), 'target_chunks': (8, 32, 32)},
     )
     with pytest.raises(ValueError, match="one z-chunk deep"):
@@ -171,7 +211,7 @@ def _request(folder: Path, config: dict, row: int = 0, planes: int = PLANES) -> 
     return WriteRequest(
         uri=os.path.join(acq['folder'], acq['filename']), shape=(planes, Y, X), dtype='uint16', axes='ZYX',
         x_res=1.0, y_res=1.0, z_res=5.0, num_tiles=2, num_channels=2, num_rotations=1, num_shutters=1,
-        acq=acq, acq_list=acq_list, writer_config_file_values=config,
+        acq=acq, acq_list=acq_list, origin_um=stack_origin_um(acq, NO_FLIP), writer_config_file_values=config,
     )
 
 
@@ -339,7 +379,7 @@ def test_a_stack_finds_its_channel_by_name_when_the_table_has_changed(tmp_path):
     assert channels[2]['color'] == 'FF33FF' and channels[1]['color'] == 'FFBF1A', "each keeps its colour"
     assert root['0'].shape[:3] == (1, 3, PLANES) and root['1'].shape[1] == 3
     assert [int(root['0'][0, c, 0, 0, 0]) for c in range(3)] == [1500, 2000, 3000]
-    assert writer.channel_labels_of_this_acquisition == ('488', '561', '640'), "what the Data viewer is told"
+    assert writer.channel_labels_of_this_acquisition == ('488', '561', '640'), "what the Volume Viewer is told"
 
 
 def test_every_channel_is_given_a_colour_and_a_contrast(tmp_path):
@@ -358,7 +398,7 @@ def test_every_channel_is_given_a_colour_and_a_contrast(tmp_path):
         assert channel['window'] == {'min': 0, 'max': 65535, 'start': 0, 'end': 65535}
     assert channels[0]['color'] == '00FF66'
     assert len({channel['color'] for channel in channels}) == 3, "three channels, three colours"
-    assert writer.channel_colour_of_this_stack == channels[2]['color'], "what the Data viewer's preview is told"
+    assert writer.channel_colour_of_this_stack == channels[2]['color'], "what the Volume Viewer's preview is told"
 
 
 def test_a_colour_follows_the_wavelength():
@@ -440,8 +480,8 @@ def test_a_store_made_with_fewer_copies_keeps_that_number(tmp_path):
     {**SMALL_CHUNKS, 'shards': (8, 192, 256)},
     {**SMALL_CHUNKS, 'ome_version': '0.4'},
 ], ids=['chunks', 'shards', 'zarr2'])
-def test_the_data_viewer_can_tell_a_finished_tile_without_listing_it(tmp_path, config):
-    """The Data viewer takes an old tile in without listing its folders when every stack
+def test_the_volume_viewer_can_tell_a_finished_tile_without_listing_it(tmp_path, config):
+    """The Volume Viewer takes an old tile in without listing its folders when every stack
     ends in its last file. It works that file's name out from the store's description, so
     the name has to be right for every way this writer lays a store out."""
     from mesoSPIM.src.mesospim_viewer import Progress, read_store
@@ -462,7 +502,7 @@ def test_the_data_viewer_can_tell_a_finished_tile_without_listing_it(tmp_path, c
 def test_every_stack_begun_in_a_store_that_is_there_is_noted_in_its_description(tmp_path):
     """A stack acquired a second time changes neither the store's shape nor its channels.
     The note the writer leaves rewrites the store's description file, and that is how the
-    Data viewer learns, from one small file, that the store is being written again."""
+    Volume Viewer learns, from one small file, that the store is being written again."""
     from mesoSPIM.src.mesospim_viewer import read_store
 
     writer = OMEZarrWriterMPTCZYX()
@@ -492,7 +532,7 @@ def test_a_store_that_fits_is_not_reported(tmp_path, caplog):
 
 def test_a_description_file_in_use_is_tried_again(tmp_path):
     """On Windows a store's description file cannot be replaced at the instant a reader,
-    such as the Data viewer, has it open. The writer waits a moment and tries again
+    such as the Volume Viewer, has it open. The writer waits a moment and tries again
     instead of losing the stack."""
     from mesoSPIM.src.plugins.support_files.ImageWriters.OmeZarrWriterMP import omezarr_writer_tczyx as tczyx
 
@@ -548,7 +588,7 @@ def _run(writer, acq, acq_list, value: int, planes: int = PLANES, expected: int 
     request = WriteRequest(
         uri=os.path.join(acq['folder'], acq['filename']), shape=(expected, Y, X), dtype='uint16', axes='ZYX',
         x_res=1.0, y_res=1.0, z_res=5.0, num_tiles=1, num_channels=1, num_rotations=1, num_shutters=1,
-        acq=acq, acq_list=acq_list, writer_config_file_values=SMALL_CHUNKS,
+        acq=acq, acq_list=acq_list, origin_um=stack_origin_um(acq, NO_FLIP), writer_config_file_values=SMALL_CHUNKS,
     )
     writer.open(request)
     for z in range(planes):

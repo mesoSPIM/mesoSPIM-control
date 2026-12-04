@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -22,7 +23,9 @@ from mesoSPIM.src.mesospim_viewer import NotAStore, NotSupported, filestack, rea
 from mesoSPIM.src.mesospim_viewer.live import Stack
 from mesoSPIM.src.mesospim_viewer.omezarr import read_levels, sample_window
 from mesoSPIM.src.plugins.ImageWriterApi import FinalizeImage, WriteImage, WriteRequest
-from mesoSPIM.src.utils.acquisitions import Acquisition, AcquisitionList
+from mesoSPIM.src.utils.acquisitions import Acquisition, AcquisitionList, stack_origin_um
+
+NO_FLIP = SimpleNamespace(ui_options={})  # a configuration that flips no stage axis
 
 from .conftest import PICTURE
 from .tools import get, offered, sources, until
@@ -77,7 +80,7 @@ def acquire(folder: Path, name: str, writer_class, suffix: str, planes: int = PL
         writer.open(WriteRequest(
             uri=uri, shape=(planes, COLUMNS, ROWS), dtype="uint16", axes="ZYX", x_res=PIXEL_UM, y_res=PIXEL_UM,
             z_res=STEP_UM, num_tiles=len(PLACES), num_channels=len(LASERS), num_rotations=1, num_shutters=1,
-            acq=acq, acq_list=table, writer_config_file_values={},
+            acq=acq, acq_list=table, origin_um=stack_origin_um(acq, NO_FLIP), writer_config_file_values={},
         ))
         for z in range(planes):
             writer.write_frame(WriteImage(
@@ -324,7 +327,7 @@ def test_a_live_run_saved_as_tiff_is_opened_from_its_files_when_it_is_over(libra
         file = Path(acq["folder"]) / acq["filename"]
         writer.open(WriteRequest(
             uri=str(file), shape=(PLANES, COLUMNS, ROWS), dtype="uint16", axes="ZYX", x_res=PIXEL_UM, y_res=PIXEL_UM,
-            z_res=STEP_UM, num_tiles=2, num_channels=2, num_rotations=1, num_shutters=1, acq=acq, acq_list=table,
+            z_res=STEP_UM, num_tiles=2, num_channels=2, num_rotations=1, num_shutters=1, acq=acq, acq_list=table, origin_um=stack_origin_um(acq, NO_FLIP),
             writer_config_file_values={},
         ))
         library.begin_stack(Stack(

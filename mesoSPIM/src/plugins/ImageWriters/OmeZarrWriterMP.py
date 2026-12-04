@@ -269,6 +269,7 @@ class OMEZarrWriterMP(ImageWriter):
 
     def open(self, req: WriteRequest) -> None:
         assert self.compatible_suffix(req), f'URI suffix not compatible with {self.name()}'
+        assert req.origin_um is not None, 'the request does not say where the stack lies (origin_um)'
 
         #############################################################
         ####  Defaults, overridden by the config file / wizard  ###
@@ -409,7 +410,7 @@ class OMEZarrWriterMP(ImageWriter):
             shard_shape=shard_shape,
             flush_pad=FlushPad.DUPLICATE_LAST,
             async_close=False, # Force sync close to ensure all data is written before proceeding, sync not compatible with Multiprocess
-            translation=(acq['z_start'], acq['y_pos'], acq['x_pos']),
+            translation=tuple(req.origin_um),
             ome_version=ome_version,
             # Each store holds one channel; its omero block says which one.
             channel_label=laser,

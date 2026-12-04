@@ -63,8 +63,8 @@ class OMEZarrWriterMPTCZYX(OMEZarrWriterMP):
     run on its own (Run selected acquisition) lands at the same place as in a full run. The
     '_Time###' suffix mesoSPIM appends to file names between time points is read to find t
     and stripped from the path, so all time points of a run land in the same stores.
-    Channel names and colours go into the omero block, the stage position into the
-    coordinateTransformations, as with the other OME-Zarr writers.
+    Channel names and colours go into the omero block, the place of the tile into the
+    coordinateTransformations (the request's origin_um), as with the MP_OME_Zarr_Writer.
 
     Chunks and shards never span channels or time points: every chunk and every shard
     covers exactly one (t, c). Which channels and time points still come is not known
@@ -293,6 +293,7 @@ class OMEZarrWriterMPTCZYX(OMEZarrWriterMP):
 
     def open(self, req: WriteRequest) -> None:
         assert self.compatible_suffix(req), f'URI suffix not compatible with {self.name()}'
+        assert req.origin_um is not None, 'the request does not say where the stack lies (origin_um)'
 
         #############################################################
         ####  Defaults, overridden by the config file / wizard  ###
@@ -341,7 +342,7 @@ class OMEZarrWriterMPTCZYX(OMEZarrWriterMP):
         self.channel_label_of_this_stack = channel_labels[channels.index((str(acq['laser']), str(acq['filter'])))]
         channel_colors = [channel_colour(self.channel_label(laser), index)
                           for index, (laser, _filter) in enumerate(channels)]
-        # For the Data viewer, so that its preview of this stack carries the same tile
+        # For the Volume Viewer, so that its preview of this stack carries the same tile
         # number and channel names as the store on disk.
         self.tile_index_of_this_stack = tile
         self.tile_count_of_this_acquisition = rows.get_n_tiles()
@@ -448,7 +449,7 @@ class OMEZarrWriterMPTCZYX(OMEZarrWriterMP):
             shard_shape=shard_shape,
             flush_pad=FlushPad.DUPLICATE_LAST,
             async_close=False, # Force sync close to ensure all data is written before proceeding, sync not compatible with Multiprocess
-            translation=(acq['z_start'], acq['y_pos'], acq['x_pos']),
+            translation=tuple(req.origin_um),
             ome_version=ome_version,
             tczyx=tczyx,
         )

@@ -269,7 +269,7 @@ _COLOURS_IN_TURN = ('00FF66', 'FF33FF', 'FFBF1A', '5A73FF', 'FFFFFF', '33DDFF')
 # The contrast a channel's omero entry starts with: the whole range of the 16-bit data.
 # The OME-Zarr rules ask every channel for these four numbers, and programs that check a
 # file refuse one without them. Black at 0 and white at 65535 says "nobody has chosen a
-# contrast yet"; the Data viewer reads it that way and sets the contrast itself.
+# contrast yet"; the Volume Viewer reads it that way and sets the contrast itself.
 FULL_WINDOW = {"min": 0, "max": 65535, "start": 0, "end": 65535}
 
 

@@ -16,7 +16,7 @@ from ..plugins.utils import get_image_writer_name_for_file_extension, get_image_
 # in front of the last ending, so 'Sample.ome.zarr' becomes 'Sample.ome_Time003.zarr'. Only
 # a mark at the very end of the name counts, with nothing but endings ('.ome', '.zarr')
 # after it. A sample called 'Mouse_Time2h' keeps its name, because there the digits are
-# followed by more of the name. The OME-Zarr TCZYX writer and the Data viewer read a file
+# followed by more of the name. The OME-Zarr TCZYX writer and the Volume Viewer read a file
 # name by the same rule.
 _TIME_INDEX = re.compile(r'_Time\d+(?=(?:\.[A-Za-z][A-Za-z0-9]*)*$)')
 
@@ -38,6 +38,25 @@ def with_time_index(filename, time_index):
     '''
     base, ending = os.path.splitext(without_time_index(filename))
     return f'{base}_Time{time_index:03d}{ending}'
+
+
+def stack_origin_um(acq, cfg):
+    """Where a stack's first voxel lies, as (z, y, x) in micrometres, in the coordinate
+    system the operator works in.
+
+    The stage reports where it has moved the sample. An axis whose buttons are flipped in
+    the configuration ('flip_XYZFT_button_polarity' in ui_options) runs the other way in
+    the picture, and the Tile View window lays the tiles out with that sign. The same
+    sign is applied here to x and y, so that a tile is saved, and shown, where the Tile
+    View draws it. z is the start of the stack as the stage reports it.
+
+    The OME-Zarr writers save this as the translation of a tile, and the Volume Viewer
+    places the stack that is being acquired by it.
+    """
+    flipped = getattr(cfg, 'ui_options', {}).get('flip_XYZFT_button_polarity', (False, False))
+    x_sign = -1 if flipped[0] else 1
+    y_sign = -1 if flipped[1] else 1
+    return (float(acq['z_start']), y_sign * float(acq['y_pos']), x_sign * float(acq['x_pos']))
 
 
 class TimeLapseNames:

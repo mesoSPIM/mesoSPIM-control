@@ -29,7 +29,7 @@ from .tools import Clock
 
 def pytest_configure(config) -> None:
     config.addinivalue_line(
-        "markers", "qt: drives the Data viewer window in Qt; runs only with MESOSPIM_VIEWER_QT_TESTS=1"
+        "markers", "qt: drives the Volume Viewer window in Qt; runs only with MESOSPIM_VIEWER_QT_TESTS=1"
     )
 
 

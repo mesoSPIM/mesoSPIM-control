@@ -735,7 +735,7 @@ def convert(sources: list, out_path, opts: dict,
             translation=src.translation_zyx_um,
             ome_version=ome_version,
             # Each store holds one channel. Saying which one lets viewers such as the
-            # Data viewer show the channels as separate rows, as for data from the microscope.
+            # Volume Viewer show the channels as separate rows, as for data from the microscope.
             channel_label=channel_name,
             channel_color=ozw.channel_colour(channel_name),
         )

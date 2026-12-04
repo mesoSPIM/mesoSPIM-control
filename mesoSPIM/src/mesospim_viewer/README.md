@@ -16,7 +16,7 @@ widget = view.qt_widget()                           # a QWebEngineView, or:
 view.open_in_browser()
 ```
 
-And the **Data viewer window**, one window for data that is being acquired and
+And the **Volume Viewer window**, one window for data that is being acquired and
 for data that was:
 
 ```
@@ -25,8 +25,8 @@ python -m mesoSPIM.src.mesospim_viewer.window /path/to/Sample.ome.zarr   # a dat
 python -m mesoSPIM.src.mesospim_viewer.demo --live --window              # a rehearsal of a run, without the microscope
 ```
 
-In mesoSPIM-control it is `View > Open Data Viewer`, and `View > Open Dataset
-in Data Viewer...` puts a dataset from disk into the same window.
+In mesoSPIM-control it is `View > Open Volume Viewer`; the window's own
+**Open…** button puts a dataset from disk into it.
 
 ## What the window does
 
@@ -81,7 +81,7 @@ Shift and the wheel (or `,` and `.`) step through the planes, `[` and `]`
 through the time points. In 3D, drag turns the specimen. The `?` at the top
 right says so on screen. The flat view cannot be tilted by accident.
 
-Three dresses, chosen with `Viewer(ui=...)`: `"simple"` (the Data viewer
+Three dresses, chosen with `Viewer(ui=...)`: `"simple"` (the Volume Viewer
 window's) is the interface described here over a bare engine; `"full"` is
 neuroglancer's own interface, panels and all; `"bare"` is nothing but the
 picture, for a host that draws its own controls. In every dress what Python
@@ -169,7 +169,7 @@ twice makes the same page: the transparent ground, how channels and tiles are
 mixed (next section), a source read again keeping its chunks on screen until
 each is replaced (google/neuroglancer#1126), drawing that does not grow with
 the number of tiles (below), and the two background workers compiled for the
-old browser of the Data viewer window, the chunk worker with `worker_landed.js`
+old browser of the Volume Viewer window, the chunk worker with `worker_landed.js`
 added to it.
 
 ### Many tiles
@@ -350,7 +350,8 @@ frames kept in memory are let go (`Library._open_from_files`).
 
 ## Known limits
 
-- **Nothing is stitched.** Tiles are placed by their stage positions; where
+- **Nothing is stitched.** Tiles are placed by the position in their own
+  metadata (for OME-Zarr, the translation the writer saved); where
   two overlap, the brighter of the two is seen. A stitched store is the way to
   a registered overlap.
 - **Several channels in one TIFF file are not read**; one file per channel is,
@@ -410,8 +411,8 @@ Python:
 - `window.py` gives the `Library` a window, a timer, a file dialog and drops.
   Everything that touches the disk, and everything the microscope feeds in,
   runs off the GUI thread.
-- `mesoSPIM_DataViewer.py`, one folder up, is all mesoSPIM-control holds of
-  it: the two menu entries, and four signals turned into calls on the window.
+- `mesoSPIM_VolumeViewer.py`, one folder up, is all mesoSPIM-control holds of
+  it: the menu entry, and four signals turned into calls on the window.
 
 The page:
 
@@ -435,16 +436,16 @@ name, whatever unit a store was written in.
 ## Embedding in mesoSPIM-control
 
 mesoSPIM-control is PyQt5, its main window owns the core thread and opens its
-child windows. The Data viewer is one more:
+child windows. The Volume Viewer is one more:
 
 ```python
-# the Data viewer window, as mesoSPIM_DataViewer.open_window opens it
+# the Volume Viewer window, as mesoSPIM_VolumeViewer.open_window opens it
 from mesoSPIM.src.mesospim_viewer.window import make_window_class
 window = make_window_class()(acq_list[0]["folder"])    # the folder is watched
 window.show()
 window.open("/data/earlier/Sample.ome.zarr")           # a dataset from disk, beside it
 
-# what mesoSPIM_DataViewer.Feed tells it while a stack is acquired
+# what mesoSPIM_VolumeViewer.Feed tells it while a stack is acquired
 window.begin_stack(stack)          # a mesospim_viewer.Stack: where, how big, which channel
 window.add_plane(index, frame)     # returns at once: the frame is thinned out and queued
 window.end_stack()
@@ -481,7 +482,7 @@ mesoSPIM environment, install it and restart mesoSPIM:
 pip install PyQtWebEngine==5.15.7
 ```
 
-Then, in mesoSPIM-control, `View > Open Data Viewer`. Before the first real
+Then, in mesoSPIM-control, `View > Open Volume Viewer`. Before the first real
 run, two quick checks from a Python prompt in that environment:
 
 ```python
@@ -490,7 +491,7 @@ mesospim_viewer.Viewer().page_built                   # True: the page came alon
 ```
 
 and `python -m mesoSPIM.src.mesospim_viewer.demo --live --window` rehearses a
-run in the Data viewer window without the microscope: it writes with the
+run in the Volume Viewer window without the microscope: it writes with the
 microscope's own writer at a camera's pace and feeds the window the frames. If
 that window says nothing and stays black, WebGL is the first suspect: set
 `QTWEBENGINE_CHROMIUM_FLAGS=--ignore-gpu-blocklist` before starting, and try

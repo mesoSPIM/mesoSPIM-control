@@ -1,4 +1,4 @@
-"""The Data viewer window: the library, a timer and the page, in Qt.
+"""The Volume Viewer window: the library, a timer and the page, in Qt.
 
 QtWebEngine aborts the whole process when it cannot create an OpenGL context
 (a container without Mesa, say), which no skip can catch. So the window is only
@@ -84,7 +84,7 @@ def qt_app():
 
 @pytest.fixture
 def windows(qt_app):
-    """Makes Data viewer windows, shown at a fixed size, and closes them after the test."""
+    """Makes Volume Viewer windows, shown at a fixed size, and closes them after the test."""
     from mesoSPIM.src.mesospim_viewer.window import make_window_class
 
     made = []

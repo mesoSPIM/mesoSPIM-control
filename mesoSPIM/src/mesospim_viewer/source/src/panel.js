@@ -732,7 +732,7 @@ function channelRow(viewer, managed, contrast) {
       ? `rgb(${Array.from(colour, (v) => Math.round(v * 255)).join(", ")})`
       : "#ffffff";
     // The colour control's own input is driven by the swatch and not shown.
-    // Marked here: the old browser of the Data viewer window knows no :has().
+    // Marked here: the old browser of the Volume Viewer window knows no :has().
     for (const input of controls.querySelectorAll('input[type="color"]')) {
       input.closest(".neuroglancer-layer-control-container")?.classList.add("colour-control");
     }
@@ -1208,7 +1208,7 @@ class ControlPanel extends SidePanel {
     const fold = iconButton("panel", "Hide the controls");
     fold.classList.add("fold");
     fold.addEventListener("click", () => this.close());
-    head.append(element("span", "title", "Data viewer"), parts.load, fold);
+    head.append(element("span", "title", "Volume Viewer"), parts.load, fold);
     // The volume view's own controls come before the channels: they are what was asked
     // for when 3D was chosen, and below the channels they were off the bottom of the window.
     body.append(head, parts.acquisitions, parts.volume, parts.channels);

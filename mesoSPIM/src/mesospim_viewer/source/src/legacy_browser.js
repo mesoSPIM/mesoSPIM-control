@@ -1,4 +1,4 @@
-// What the page needs from a browser that the Data viewer window's lacks.
+// What the page needs from a browser that the Volume Viewer window's lacks.
 //
 // The window is Qt WebEngine from PyQtWebEngine 5.15, which mesoSPIM-control's
 // PyQt5 pins: Chromium 83, from 2020. Neuroglancer 2.41 uses browser features

@@ -2,7 +2,7 @@
    edge. Colours come from page.css. The engine's own window-with-histogram and
    colour controls are mounted inside the channel rows and dressed here.
 
-   Written for the Data viewer window's Qt WebEngine 5.15 (Chromium 83) as much
+   Written for the Volume Viewer window's Qt WebEngine 5.15 (Chromium 83) as much
    as for a current browser. That browser knows no gaps in flex rows and
    columns, no `inset`, no :has() and no accent-color: spacing is given by
    margins on every item after the first, boxes are placed with top/right/

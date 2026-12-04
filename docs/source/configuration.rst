@@ -421,10 +421,10 @@ For backward compatibility, the legacy top-level ``objective_parameters``
 dictionary is still supported. If ``microscope_parameters['objective']`` is not
 present, mesoSPIM writes ``objective_parameters`` into an ``OBJECTIVE`` block.
 
-data_viewer
+volume_viewer
 ~~~~~~~~~~~
 
-Optional. How much image data the :doc:`Data viewer <data_viewer>` may keep at
+Optional. How much image data the :doc:`Volume Viewer <volume_viewer>` may keep at
 hand, in megabytes. Leave the section out, or one of its entries, and the
 viewer chooses from what the computer has: half of the graphics card it draws
 on (at most 4000 MB) and an eighth of the computer's memory (at most 8000 MB).
@@ -433,7 +433,7 @@ are safe on any computer.
 
 .. code-block:: python
 
-   data_viewer = {
+   volume_viewer = {
        'gpu_memory_MB': 4000,      # image data kept on the graphics card
        'system_memory_MB': 8000,   # image data kept in the computer's memory
    }

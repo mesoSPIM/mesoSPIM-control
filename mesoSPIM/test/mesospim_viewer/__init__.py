@@ -1,1 +1,1 @@
-"""Tests for the Data viewer, mesoSPIM/src/mesospim_viewer."""
+"""Tests for the Volume Viewer, mesoSPIM/src/mesospim_viewer."""

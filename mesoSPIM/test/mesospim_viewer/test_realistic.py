@@ -70,7 +70,7 @@ def _follow_a_run(pages, viewers, tmp_path, mode) -> str:
 
     first_frame: list[float] = []
 
-    def camera(what: str, *said) -> None:  # mesoSPIM_DataViewer.Feed, without Qt
+    def camera(what: str, *said) -> None:  # mesoSPIM_VolumeViewer.Feed, without Qt
         try:
             if what == "begin":
                 library.begin_stack(said[0])

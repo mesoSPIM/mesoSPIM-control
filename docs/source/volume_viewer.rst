@@ -1,19 +1,25 @@
-Data viewer
-===========
+Volume Viewer
+=============
 
-The Data viewer is one window for looking at data: the acquisition that is
+The Volume Viewer is one window for looking at data: the acquisition that is
 running, shown as the camera delivers it, and datasets that are already on
 disk. It is in the **View** menu.
 
-**View → Open Data Viewer** opens the window, or brings it to the front. It
+**View → Open Volume Viewer** opens the window, or brings it to the front. It
 watches the folder the acquisition list saves into. The newest acquisition in
 that folder is shown, and when an acquisition starts it is shown in its place
 and grows on screen plane by plane.
 
-**View → Open Dataset in Data Viewer...** asks for a dataset that is already on
-disk and shows it in the same window, beside whatever is there. The folder
-button at the top of the window's panel does the same, and so does dropping a
-folder from the file manager onto the window. You can pick:
+When you press **Run Acquisition List** or **Run Selected Acquisition** while
+the window is not open, mesoSPIM asks whether to open the Volume Viewer for
+the acquisition that is about to start. The acquisition starts whatever you
+answer. Nothing is asked when the window is open already, and an acquisition
+started by a time lapse, a script or the remote control does not ask.
+
+A dataset that is already on disk is opened from the window itself: the
+**Open…** button at the top of its panel asks for it and shows it beside
+whatever is there, and so does dropping a folder from the file manager onto
+the window. You can pick:
 
 * one acquisition, the ``<Sample>.ome.zarr`` folder holding its tiles, to see
   all the tiles together;
@@ -23,6 +29,15 @@ folder from the file manager onto the window. You can pick:
 
 The window is a neuroglancer page driven from Python, the ``mesospim_viewer``
 package in ``mesoSPIM/src/mesospim_viewer/``.
+
+.. figure:: ../screenshots/VolumeViewer-3D.png
+   :alt: Volume Viewer, 3D view of four tiles in two channels
+   :width: 100%
+
+   The **3D** view: a maximum projection of four tiles (2 × 2) acquired at 5x
+   in two channels, 561 nm and 488 nm, with the ``MP_OME_Zarr_TCZYX_Writer``.
+   The panel on the right lists the acquisition with the map of its tiles, the
+   settings of the 3D view, and the two channels with their contrast.
 
 A running acquisition
 ---------------------
@@ -112,6 +127,14 @@ from the camera's frames until its stack is complete.
 What is on screen
 -----------------
 
+.. figure:: ../screenshots/VolumeViewer-2D.png
+   :alt: Volume Viewer, 2D view of four tiles in two channels
+   :width: 100%
+
+   The **2D** view of the same acquisition: one plane of the four tiles, each
+   placed by the position saved with it. The scale bar is bottom left, the
+   depth (Z) slider along the bottom.
+
 * **2D / 3D** switch, top left of the picture. 3D draws a maximum projection;
   the mouse turns it.
 * **Depth (Z) slider** and **time (T) slider** along the bottom, each only
@@ -190,8 +213,10 @@ Moving around
 The **?** button at the top right of the picture shows this list.
 
 Channels are mixed so that a structure that is lit in two channels shows in
-both colours. Tiles are placed by their stage positions and are not stitched:
-where two tiles overlap, the brighter of the two is seen.
+both colours. Tiles are placed by the position their own description gives and
+are not stitched: where two tiles overlap, the brighter of the two is seen. For
+an OME-Zarr tile that position is the ``translation`` the writer saved (see
+:doc:`file_formats`); the viewer changes nothing about it.
 
 Which data it can show
 ----------------------
@@ -252,7 +277,7 @@ Before the first real acquisition, from a Python prompt in that environment:
    from mesoSPIM.src import mesospim_viewer; import PyQt5.QtWebEngineWidgets   # both must import
    mesospim_viewer.Viewer().page_built                                         # must be True
 
-Then, without the microscope, a rehearsal of a run in the Data viewer window:
+Then, without the microscope, a rehearsal of a run in the Volume Viewer window:
 
 .. code-block:: bash
 
@@ -276,7 +301,7 @@ mesoSPIM-control does. What to look for:
    window shows it in place of ``run_00``, which stays in the list.
 
 Then with the microscope: select ``MP_OME_Zarr_TCZYX_Writer`` in the
-file-naming wizard, open the Data viewer, and run a short acquisition list of
+file-naming wizard, open the Volume Viewer, and run a short acquisition list of
 two tiles and two lasers. Each stack should fill in as it is acquired, and a
 time lapse of a few time points should extend the T slider. In the panel,
 while it runs and after:
@@ -297,7 +322,7 @@ while it runs and after:
    appears, **Saved**. **Live** off during a run: it reads **Paused**; on again,
    it goes on.
 5. **Open…** adds a saved acquisition; the × takes one off the list
-   (its files stay on disk). File > Exit closes the Data viewer with mesoSPIM.
+   (its files stay on disk). File > Exit closes the Volume Viewer with mesoSPIM.
 
 Giving the viewer more memory
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -309,7 +334,7 @@ when you come back to it. With more room, a large acquisition (above all as a
 volume) is drawn in finer detail and comes back faster when you return to a
 place.
 
-You do not have to set anything. When the Data viewer opens it looks at what
+You do not have to set anything. When the Volume Viewer opens it looks at what
 the computer has and takes a modest share:
 
 * **half of the memory of the graphics card it draws on**, and never more than
@@ -324,7 +349,7 @@ the computer has and takes a modest share:
 If the viewer cannot find out what the computer has, or the share would be
 smaller than 1000 MB on the graphics card or 2000 MB in memory, it keeps those
 two limits, which are safe on any computer. mesoSPIM's log says what it chose,
-in lines that begin with ``The Data viewer keeps``.
+in lines that begin with ``The Volume Viewer keeps``.
 
 To choose yourself, add this to the configuration file, with numbers that fit
 the computer (both are in megabytes; one that is left out is still chosen by
@@ -332,12 +357,12 @@ the viewer):
 
 .. code-block:: python
 
-   data_viewer = {
+   volume_viewer = {
        'gpu_memory_MB': 4000,      # on the graphics card; keep it well below what the card has
        'system_memory_MB': 8000,   # in the computer's memory; the camera and the writer need room too
    }
 
-The new limits apply the next time the Data viewer is opened. If an entry is
+The new limits apply the next time the Volume Viewer is opened. If an entry is
 not a positive number, mesoSPIM's log says so and the viewer chooses for it.
 To go back to the small limits that are safe anywhere, write 1000 and 2000.
 
@@ -370,7 +395,7 @@ window. Everything should pass. One test, ``test_realistic.py ... [feed]``,
 measures timing and can fail while the PC is busy with something else; run it
 again on its own before reading anything into it.
 
-Then the rehearsal. It opens the Data viewer window itself, on the PC's own
+Then the rehearsal. It opens the Volume Viewer window itself, on the PC's own
 screen and graphics card, and goes through what an operator would: a saved
 acquisition, data from the microscope's writer with and without shards, a run
 followed live, a time lapse, 2D and 3D, the map, a large acquisition with its
@@ -383,7 +408,7 @@ few minutes it takes.
    python -m mesoSPIM.test.mesospim_viewer.rehearsal
 
 Every step is reported as PASS or FAIL with a sentence about what was seen,
-and the whole report is also written to ``data_viewer_rehearsal.txt`` in the
+and the whole report is also written to ``volume_viewer_rehearsal.txt`` in the
 folder you started it from. Send that file along if something fails. Three
 parts of the report are worth reading even when everything passes:
 
@@ -395,9 +420,9 @@ parts of the report are worth reading even when everything passes:
   number should be small (about ten): the overview picture stands in for the
   tiles. ``--tiles 300`` tries a larger one.
 * **Memory.** What the graphics card and the computer have, and, if there is
-  room, a ``data_viewer`` line for the configuration file.
+  room, a ``volume_viewer`` line for the configuration file.
 
-Then by hand, in demo mode with the Data viewer open. The rehearsal has already
+Then by hand, in demo mode with the Volume Viewer open. The rehearsal has already
 covered checks 1, 9, 10, 11 and 12 as far as a script can; do those by hand
 only to see for yourself how it feels. The others happen in mesoSPIM's own
 windows, or need a real Stop, and a script outside mesoSPIM cannot do them:
@@ -483,16 +508,19 @@ windows, or need a real Stop, and a script outside mesoSPIM cannot do them:
     with ``Tiff_Writer``. While it runs the picture comes from the camera's
     frames, and the data folder's list shows the run once. A moment after the
     run has ended, zoom in: the picture should now be sharp, because it is read
-    from the files. Close the Data viewer, open it again, choose **Open…**,
+    from the files. Close the Volume Viewer, open it again, choose **Open…**,
     *A file*, and pick any one of the run's TIFF files: all four stacks should
     appear, as two tiles with two channels. Repeat with ``H5_BDV_Writer``.
 17. **Do neighbouring tiles line up?** With real data from the microscope, look
     at the strip two neighbouring tiles share. A structure in it should be in
     the same place in both. If the tiles look mirrored against each other, or
     the mosaic is laid out the wrong way round, write down which writer saved
-    the run: OME-Zarr and TIFF runs are placed by the stage position as it is,
-    HDF5 runs as BigStitcher would place them, and only real data shows whether
-    both are right.
+    the run. An OME-Zarr run is placed by the translation its writer saved: the
+    stage position, with x and y turned round where
+    ``flip_XYZFT_button_polarity`` flips them, as the Tile View draws the
+    tiles. A TIFF run is placed by the stage position as its ``_meta.txt``
+    gives it, without that setting, and an HDF5 run as BigStitcher would place
+    it. Only real data shows whether each is right.
 18. **A folder with a very long name.** mesoSPIM checks before a run whether a
     file path would be too long for Windows (260 characters), and only does so
     on Windows. With ``MP_OME_Zarr_TCZYX_Writer``, an ordinary run of two tiles
@@ -516,7 +544,7 @@ If something is wrong
   environment tells.
 * **"QtWebEngineWidgets must be imported before a QCoreApplication instance is
   created"**: PyQtWebEngine was installed after mesoSPIM was started, or the
-  ``mesoSPIM_DataViewer.prepare_qt()`` call at the top of ``mesoSPIM_Control.py``
+  ``mesoSPIM_VolumeViewer.prepare_qt()`` call at the top of ``mesoSPIM_Control.py``
   was removed. Restart mesoSPIM.
 * **A tile fills in only in large steps, or late**: the window is not getting
   the camera's frames and is following the files on disk instead, which arrive
@@ -533,7 +561,7 @@ If something is wrong
   case for data that the ``MP_OME_Zarr_Writer`` (or the older, now removed
   ``OME_Zarr_Writer``) wrote before the channel was saved in each store; data
   written since shows each channel as its own row.
-* **The data viewer's own tests**: ``python -m pytest mesoSPIM/test/mesospim_viewer``,
+* **The Volume Viewer's own tests**: ``python -m pytest mesoSPIM/test/mesospim_viewer``,
   with Playwright and a Chromium for the picture tests (they skip, saying so,
   without them). Changing the page itself needs Node: see
   ``mesoSPIM/src/mesospim_viewer/README.md``.
