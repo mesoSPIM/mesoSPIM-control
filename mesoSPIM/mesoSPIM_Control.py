@@ -8,6 +8,8 @@ __authors__ = "Fabian Voigt, Nikita Vladimirov, Alan Watson, and others"
 __license__ = "GPL v3"
 __version__ = "1.27.0"
 
+import atexit
+import faulthandler
 import time
 import logging
 import argparse
@@ -90,6 +92,18 @@ def dark_mode_check(cfg, app):
                           'QCheckBox:checked { color: #e8f1f8; background-color: #2f5f86; font-weight: bold }')
 
 
+_crash_file = None
+
+
+def _drop_empty_crash_file():
+    '''At a normal exit: no crash, so the empty <log>.crash.txt is removed.'''
+    if _crash_file is not None:
+        faulthandler.disable()
+        _crash_file.close()
+        if os.path.getsize(_crash_file.name) == 0:
+            os.remove(_crash_file.name)
+
+
 def get_logger(cfg, package_directory):
     if hasattr(cfg, 'logging_level') and cfg.logging_level in ('DEBUG', 'INFO'):
         LOGGING_LEVEL = cfg.logging_level
@@ -101,6 +115,13 @@ def get_logger(cfg, package_directory):
     logging.basicConfig(filename=logging_filename, level=LOGGING_LEVEL,
                         format='%(asctime)-8s:%(levelname)s:%(threadName)s:%(thread)d:%(module)s:%(funcName)s:%(message)s')
     logger = logging.getLogger(__name__)
+    # A native crash (an access violation in a Qt, camera or DAQ DLL) kills the process before Python can
+    # log anything. faulthandler then writes the Python stack of every thread to <log>.crash.txt next to
+    # the log. The file is kept open for the whole session; it stays empty when nothing crashes.
+    global _crash_file
+    _crash_file = open(logging_filename.replace('.log', '.crash.txt'), 'w', encoding='utf-8')
+    faulthandler.enable(file=_crash_file, all_threads=True)
+    atexit.register(_drop_empty_crash_file)
     return logger
 
 

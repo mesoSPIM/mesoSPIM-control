@@ -494,6 +494,48 @@ def test_dont_ask_again_holds_for_the_rest_of_the_session(monkeypatch):
     assert len(seen.questions) == 1, "a new session (a new main window) asks again"
 
 
+ASK_FOR_REAL = r'''
+import sys
+from PyQt5 import QtCore, QtWidgets
+from mesoSPIM.src.mesoSPIM_VolumeViewer import _ask
+
+app = QtWidgets.QApplication(sys.argv)
+main_window = QtWidgets.QMainWindow()
+main_window.show()
+answers = []
+
+def answer():
+    box = QtWidgets.QApplication.activeModalWidget()
+    box.checkBox().setChecked(True)
+    box.button(QtWidgets.QMessageBox.No).click()
+
+def ask():
+    QtCore.QTimer.singleShot(300, answer)
+    answers.append(_ask(main_window))
+    app.quit()
+
+QtCore.QTimer.singleShot(100, ask)
+app.exec_()
+print(answers)
+'''
+
+
+def test_the_real_question_box_returns_the_answer_and_the_ticked_box():
+    """The real box, answered by a click: reading "Don't ask again" back once the box
+    had closed used to crash mesoSPIM (an access violation, no Python traceback).
+    Run in a child process, so that a crash fails this test instead of ending pytest."""
+    import os
+    import subprocess
+    import sys
+
+    root = Path(__file__).resolve().parents[3]
+    env = dict(os.environ, PYTHONPATH=str(root) + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    done = subprocess.run([sys.executable, "-c", ASK_FOR_REAL], capture_output=True, text=True,
+                          timeout=60, env=env)
+    assert done.returncode == 0, f"the question box crashed (exit {done.returncode}): {done.stderr[-2000:]}"
+    assert done.stdout.strip().splitlines()[-1] == "[(False, True)]"
+
+
 # -- closing mesoSPIM ----------------------------------------------------------------------------
 
 

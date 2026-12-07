@@ -9,6 +9,7 @@ build/
 mesospim_control.egg-info
 mesoSPIM/test/fixtures/
 *.log
+*.crash.txt
 !mesoSPIM/log/example.log
 *.bin
 .idea

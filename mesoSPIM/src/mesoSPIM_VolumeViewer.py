@@ -165,9 +165,12 @@ def _ask(main_window) -> tuple[bool, bool]:
         QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, main_window,
     )
     box.setDefaultButton(QtWidgets.QMessageBox.Yes)
-    box.setCheckBox(QtWidgets.QCheckBox("Don't ask again until mesoSPIM is restarted"))
+    # Kept in a variable of our own and read from there: reading it back through
+    # box.checkBox() after exec_() crashed Python (access violation, PyQt 5.15.11 / Qt 5.15.2).
+    dont_ask = QtWidgets.QCheckBox("Don't ask again until mesoSPIM is restarted")
+    box.setCheckBox(dont_ask)
     answer = box.exec_()
-    return answer == QtWidgets.QMessageBox.Yes, box.checkBox().isChecked()
+    return answer == QtWidgets.QMessageBox.Yes, dont_ask.isChecked()
 
 
 def close_window(main_window):
