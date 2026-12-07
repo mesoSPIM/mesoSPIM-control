@@ -28,6 +28,7 @@ class Core(QtCore.QObject):
     sig_remote_control_started = QtCore.pyqtSignal(bool, str)
     sig_warning = QtCore.pyqtSignal(str)
     sig_finished = QtCore.pyqtSignal()
+    sig_stop_movement = QtCore.pyqtSignal()
     sig_time_lapse_finished = QtCore.pyqtSignal()
     sig_time_lapse_cancelled = QtCore.pyqtSignal()
     sig_publish_acquisition_list = QtCore.pyqtSignal(object, object)
@@ -299,6 +300,19 @@ def main():
     run(normal_core, "stop_activity", {})
     complete(normal_core, config.MILESTONE_FINISHED)
     assert operation_snapshot(normal_core)["status"] == "stopped"         # stop_activity ended it
+
+    # The emergency `stop` also ends Live (the laser must not keep running), not only stop_activity.
+    stop_core = Core()
+    run(stop_core, "start_live", {})
+    process_until(app, lambda: bool(stop_core.calls))
+    assert stop_core.state["state"] == "live"
+    run(stop_core, "stop", {})
+    assert stop_core.calls == [("set_state", "live"), ("stop",)] and stop_core.state["state"] == "idle"
+    complete(stop_core, config.MILESTONE_FINISHED)
+    assert operation_snapshot(stop_core)["status"] == "stopped"
+    idle_core = Core()
+    run(idle_core, "stop", {})                                            # idle: no Core.stop(), no second completion
+    assert idle_core.calls == []
 
     server = QtNetwork.QTcpServer()  # construct the real class; never call listen()
     assert not server.isListening()

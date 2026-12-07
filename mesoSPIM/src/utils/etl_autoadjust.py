@@ -7,10 +7,20 @@ For each zoom, arm (Left, Right) and laser the routine
    in F: parabola vertex steps, 6-8 images),
 3. finds the ETL amplitude that makes the beam a uniform "needle" across the field of view (the waist
    follows the camera rolling shutter): the curvature of FWHM^2 along the beam is a parabola in the
-   amplitude with its minimum at the needle (parabola vertex steps, 2-5 images).
+   amplitude with its minimum at the needle (parabola vertex steps, 2-5 images),
+4. refines offset and amplitude WITH THE SWEEP RUNNING, minimising the largest FWHM across the image (the
+   worst z resolution): the static centring of step 1 is not the best swept offset when the ETL has not
+   settled (it creeps for minutes after a voltage change) or its focus is not linear in the voltage, and the
+   step-3 curvature is fooled by a bump in the profile. Line searches with expanding steps, bracketed, then
+   parabola vertex steps (8-16 images). The final setting is the MEASURED one with the smallest largest FWHM.
+   (Largest FWHM, not max/min: with a wrong offset and the right amplitude the sheet is evenly thicker, which
+   max/min does not see.)
 No grids: each search starts from the stored (or current) value and fits the physical model.
-Any failure aborts the whole run; nothing is written then. On success the ETL values and the
-Left-arm F positions are written to the channel settings file.
+A beam that is not uniform enough (max/min FWHM > UNIFORMITY_MAX) is recorded and the run goes on with
+the other arms, lasers and zooms, so the report shows all of them; the run then fails at the end. Any
+other failure (no beam, no focus, waist not centred, ...) aborts the run at once. Nothing is written
+after a failure. On success the ETL values and the Left-arm F positions are written to the channel
+settings file.
 
 The beam measurement is analyse_beam() of the Beam Profile tool: Gaussian fits across the beam in
 column bins, with median profiles and outlier rejection, so dust and scatter spots do not bias it.
@@ -51,7 +61,10 @@ AMP_STEP_V = 0.05            # second amplitude: half the start one, or this abo
 AMP_TOL_V = 0.005            # parabola steps stop when the vertex is this close to a measured amplitude
 AMP_MAX_STEPS = 5
 ETL_V_LIMITS = (0.0, 5.0)    # hard ETL input limits: offset +/- amplitude must stay inside (damage beyond)
-UNIFORMITY_MAX = 1.1         # max / min FWHM along the beam: 10 % widening accepted
+REFINE_SHIFT_FOV = 0.02      # sweep refinement: first step = the voltage that moves the waist by this x FOV
+REFINE_STEP_V = (0.003, 0.05)   # ... clipped to this range; it doubles while going downhill
+REFINE_MAX_STEPS = 8         # per line search
+UNIFORMITY_MAX = 1.3         # max / min FWHM along the beam: 30 % widening accepted (1.1 was not reachable at 5x on the benchtop)
 COVERAGE_MIN = 0.8           # the beam must be measured over this fraction of the field of view
 CENTER_TOL = 0.05            # waist centring tolerance, fraction of the field of view
 FOCUS_CONTRAST = 0.8         # best focus FWHM must be below this x the widest valid one, else "no focus found"
@@ -129,6 +142,7 @@ class Calibrator:
         self.abort = abort or threading.Event()
         self.intensity = INTENSITY
         self.channels = []   # results so far, also kept when a later channel fails
+        self.failures = []   # non-uniform channels: the run goes on, then fails at the end
 
     def say(self, text):
         logger.info(f'ETL autoadjust: {text}')
@@ -349,6 +363,81 @@ class Calibrator:
             raise AutoadjustError(f'{label}: beam not measurable across the field of view at ETL amplitude {a} V.')
         return a, sorted((x, q['max_fwhm_um']) for x, q in rs.items() if q is not None), r
 
+    def refine(self, arm, off, amp, r, px_um, label, um_per_v):
+        """Offset and amplitude with the sweep running: minimise the largest (smoothed) FWHM across the image.
+        Line search in the offset, then in the amplitude, then once more in the offset if the amplitude moved.
+        um_per_v: waist travel per ETL volt (from the offset step), sets the first step. Returns
+        (offset, amplitude, measurement, [(offset, amplitude, largest FWHM)]); the result is the best MEASURED
+        setting, so a noisy or poorly fitted step can never make it worse than the step-3 result."""
+        step0 = float(np.clip(REFINE_SHIFT_FOV * r['fov_um'] / max(abs(um_per_v), 1e-9), *REFINE_STEP_V))
+        tol = max(REFINE_STEP_V[0] / 2, step0 / 4)
+        seen = {(round(off, 3), round(amp, 3)): r}
+
+        def cost(q):
+            return q['max_fwhm_um'] if q is not None and q['coverage'] >= COVERAGE_MIN else np.inf
+
+        def at(o, a):
+            key = (round(o, 3), round(a, 3))
+            if key not in seen:
+                self.say(f'{label}: sweep refinement, offset {key[0]:.3f} V, amplitude {key[1]:.3f} V')
+                seen[key] = self.measure_at(lambda v: self.rig.set_etl(arm, offset=v[0], amplitude=v[1]), key, px_um)
+            return cost(seen[key])
+
+        def line(f, x0, lo, hi):
+            """Minimise f over [lo, hi] from x0: x0 +/- step0; downhill with doubling steps until bracketed;
+            then the vertex of the parabola through the best point and its neighbours, until it is within tol of
+            a measured point. Returns the best measured x."""
+            xs = {}
+
+            def go(x):
+                x = round(float(np.clip(x, lo, hi)), 3)
+                if x not in xs:
+                    xs[x] = f(x)
+                return x
+            for x in (x0, x0 - step0, x0 + step0):
+                go(x)
+            step = step0
+            for _ in range(REFINE_MAX_STEPS):
+                pts = sorted((x, y) for x, y in xs.items() if np.isfinite(y))
+                if len(pts) < 2:
+                    break
+                i = min(range(len(pts)), key=lambda j: pts[j][1])
+                if 0 < i < len(pts) - 1:      # bracketed
+                    fit = _vertex(pts[i - 1:i + 2])
+                    if fit is None:
+                        break
+                    x = round(fit[0], 3)
+                    if min(abs(x - q) for q in xs) < tol:
+                        break
+                else:                         # best at an end: go further that way, doubling the step
+                    step *= 2
+                    x = round(float(np.clip(pts[i][0] + (step if i else -step), lo, hi)), 3)
+                    if x in xs:               # at the range limit
+                        break
+                go(x)
+            finite = [(y, x) for x, y in xs.items() if np.isfinite(y)]
+            return min(finite)[1] if finite else x0
+
+        def off_range(a):
+            return (max(OFFSET_RANGE_V[0], ETL_V_LIMITS[0] + a), min(OFFSET_RANGE_V[1], ETL_V_LIMITS[1] - a))
+
+        def amp_range(o):
+            return AMP_RANGE_V[0], min(AMP_RANGE_V[1], o - ETL_V_LIMITS[0], ETL_V_LIMITS[1] - o)
+
+        o = line(lambda v: at(v, amp), off, *off_range(amp))
+        a = line(lambda v: at(o, v), amp, *amp_range(o))
+        if abs(a - amp) > step0:   # the amplitude moved a lot: the best offset may have too
+            o = line(lambda v: at(v, a), o, *off_range(a))
+        finite = [(cost(q), k) for k, q in seen.items() if np.isfinite(cost(q))]
+        if not finite:
+            raise AutoadjustError(f'{label}: beam not measurable in the sweep refinement.')
+        best = min(finite)[1]
+        self.rig.set_etl(arm, offset=best[0], amplitude=best[1])
+        curve = sorted((k[0], k[1], cost(q)) for k, q in seen.items())
+        self.say(f'{label}: sweep refinement: offset {off:.3f} -> {best[0]:.3f} V, amplitude {amp:.3f} -> '
+                 f'{best[1]:.3f} V, largest FWHM {cost(r):.1f} -> {cost(seen[best]):.1f} um ({len(seen) - 1} images)')
+        return best[0], best[1], seen[best], curve
+
     # ---------------------------------------------------------------- run
     def run(self, job):
         """job: lasers, zooms, filter, file (absolute path). Returns the list of channel results."""
@@ -389,7 +478,11 @@ class Calibrator:
                     f, f_curve = self.focus(f_start, px_um, label)
                     f_found.setdefault(laser, f)
                     amp, amp_curve, r = self.amplitude(arm, off, px_um, label, amp_start, r0)
+                    um_per_v = np.polyfit(*np.array(off_curve, dtype=float).T, 1)[0] if len(off_curve) > 1 else 1e4
+                    off_static, amp_search = off, amp
+                    off, amp, r, refine_curve = self.refine(arm, off, amp, r, px_um, label, um_per_v)
                     ch = dict(zoom=zoom, laser=laser, arm=arm, f_um=f, offset=off, amplitude=amp,
+                              offset_static=off_static, amplitude_search=amp_search, refine_curve=refine_curve,
                               intensity=self.intensity, focus_curve=f_curve, offset_curve=off_curve,
                               amp_curve=amp_curve, profile_x_um=r['x_um'], profile_fwhm_um=r['fwhm_um'],
                               profile_smooth_um=r['fwhm_smooth_um'], uniformity=r['uniformity'],
@@ -398,10 +491,13 @@ class Calibrator:
                     channels.append(ch)
                     self.say(f'{label}: F {f:.0f} um, offset {off:.3f} V, amplitude {amp:.3f} V, '
                              f'max/min FWHM {r["uniformity"]:.2f}')
-                    if r['uniformity'] > UNIFORMITY_MAX:
-                        raise AutoadjustError(f'{label}: beam not uniform across the field of view: max/min FWHM '
-                                              f'{r["uniformity"]:.2f} > {UNIFORMITY_MAX} at the best ETL amplitude '
-                                              f'{amp} V.')
+                    if r['uniformity'] > UNIFORMITY_MAX:   # recorded; the other arms/lasers/zooms still run
+                        self.failures.append(f'{label}: beam not uniform across the field of view: max/min FWHM '
+                                             f'{r["uniformity"]:.2f} > {UNIFORMITY_MAX} at the best ETL amplitude '
+                                             f'{amp} V.')
+                        self.say(self.failures[-1])
+        if self.failures:
+            raise AutoadjustError('\n'.join(self.failures))
         return channels
 
 

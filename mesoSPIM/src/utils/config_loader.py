@@ -17,6 +17,7 @@ Format-1 (single-file) configs load unchanged.
 '''
 import importlib.util
 import logging
+import re
 import sys
 from pathlib import Path
 
@@ -46,6 +47,23 @@ def load_config_from_file(path_to_config):
     spec.loader.exec_module(config)
     print(f'Configuration file loaded: {path_to_config}')
     return config
+
+
+_INCLUDE_RE = re.compile(r'''^include\(\s*['"]([^'"]+)['"]\s*\)''', re.MULTILINE)
+
+
+def config_sources(path_to_config):
+    '''Source text of a config file and of the file its include() pulls in, as {file name: text}, without
+    running either: for tools that parse a config (the ASLM scan simulator). The include path is resolved like
+    include() does, relative to the user file. An include that does not exist is left out (the parser reports it).'''
+    path = Path(path_to_config).resolve()
+    text = path.read_text(encoding='utf-8')
+    sources = {path.name: text}
+    for rel_path in _INCLUDE_RE.findall(text):
+        hw = path.parent / rel_path
+        if hw.is_file():
+            sources[hw.name] = hw.read_text(encoding='utf-8')
+    return sources
 
 
 def _import_from_path(path):

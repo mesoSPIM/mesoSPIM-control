@@ -1409,10 +1409,14 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
             url = QtCore.QUrl("https://mesospim.github.io/mesoSPIM-control/_static/aslm_simulator.html")
         try:
             from PyQt5.QtWebEngineWidgets import QWebEngineView
+            from .utils.aslm_simulator_page import AslmSimulatorPage
         except ImportError as e:
             logger.warning(f"PyQtWebEngine not available ({e}), opening the ASLM simulator in the default browser")
         else:
             self.aslm_simulator_view = QWebEngineView()  # kept on self so it is not garbage-collected
+            # "Load mesoSPIM config" also loads the config's include() file; the dialog opens in the config folder
+            self.aslm_simulator_view.setPage(AslmSimulatorPage(os.path.dirname(os.path.abspath(self.cfg.__file__)),
+                                                               self.aslm_simulator_view))
             self.aslm_simulator_view.setWindowTitle("ASLM scan simulator (beta)")
             self.aslm_simulator_view.load(url)
             self.aslm_simulator_view.resize(1400, 900)

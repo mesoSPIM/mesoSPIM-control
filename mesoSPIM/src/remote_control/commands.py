@@ -1365,16 +1365,26 @@ command("unzero", ACTION, _run_unzero, schema=_schema({"axes": {**_AXES, "descri
 
 
 # --- Emergency and recovery commands ---
+# Modes that run until something ends them, with the laser on: `stop` ends these too.
+CONTINUOUS_MODES = ("live", "visual_mode", "lightsheet_alignment_mode")
+
+
 def _run_stop(core, args):
-    # `stop` REQUESTS a stop: it halts stage movement and marks a running op 'stopping', but it does
-    # not itself end a mode, so the op stays 'stopping' until its milestone fires. To force a running
-    # mode to end (and release the gate), use `stop_activity`, which drives core.stop() -> sig_finished.
+    # `stop` halts stage movement and marks a running op 'stopping'. It also ENDS a continuous mode
+    # (Live, visual, light-sheet alignment) through core.stop() -> sig_finished, as stop_activity does:
+    # a client that sends the emergency `stop` during Live must not leave the laser running (an MCP
+    # client did exactly that on 2026-12-07). An acquisition is only asked to stop here; it ends on its
+    # own close path, and `stop_activity` aborts it.
     request_stop(core)
     core.sig_stop_movement.emit()
+    if state(core, "state") in CONTINUOUS_MODES:
+        core.stop()
     return {}
 
 
-command("stop", EMERGENCY, _run_stop, accept=no_args, hint="in: none. out: {}")
+command("stop", EMERGENCY, _run_stop, accept=no_args,
+        hint="in: none. out: {}. halts stage movement and ends Live, visual and light-sheet alignment mode; "
+             "stop_activity also aborts an acquisition")
 
 
 def _run_stop_activity(core, args):

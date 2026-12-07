@@ -111,27 +111,31 @@ def report_figure(result):
         lines.append(f"{c['zoom']:<12}{c['laser']:<9}{c['arm']:<7}{c['f_um']:>9.1f}{c['offset']:>10.3f}"
                      f"{c['amplitude']:>8.3f}{c['mean_fwhm_um']:>9.1f}{c['uniformity']:>9.2f}{c['intensity']:>7}")
     notes = ([result['message']] + result['warnings'] +
-             [f"Pass: max/min FWHM <= {ea.UNIFORMITY_MAX}. F stored: Left arm. Filter: {job['filter']}."])
+             [f"Pass: max/min FWHM <= {ea.UNIFORMITY_MAX}. Offset and amplitude: the measured setting with the smallest "
+              f"largest FWHM in the sweep refinement. F stored: Left arm. Filter: {job['filter']}."])
     notes = [w for note in notes for line in note.splitlines() for w in (textwrap.wrap(line, 90) or [''])]
     arms = [a for a in ea.ARMS if any(c['arm'] == a for c in channels)] or list(job.get('arms', ea.ARMS))
     n = len(arms)
     table_in = 0.16 * (len(lines) + len(notes) + 1) + 0.2      # monospace 8 pt lines, inches
     width = max(5.5 * n, 0.075 * max(len(s) for s in lines + notes) + 0.5)
     # constrained layout keeps titles, labels and the table from overlapping
-    fig = Figure(figsize=(width, 12.5 + table_in), layout='constrained')
+    fig = Figure(figsize=(width, 15.5 + table_in), layout='constrained')
     fig.suptitle(f"ETL adjustment {datetime.datetime.now():%Y-%m-%d %H:%M} - "
                  f"{'OK' if result['ok'] else 'FAILED'} - {os.path.basename(job['file'])}",
                  fontsize=13, fontweight='bold', color='black' if result['ok'] else '#b00000')
-    top, bottom = fig.subfigures(2, 1, height_ratios=[12, table_in])
+    top, bottom = fig.subfigures(2, 1, height_ratios=[15, table_in])
     cols = np.atleast_1d(top.subfigures(1, n))
     keys = list(dict.fromkeys((c['zoom'], c['laser']) for c in channels))   # same colour in both columns
     line = dict(lw=1.5, marker='o', ms=3.5, mew=0)
-    found = dict(lw=1, ls='--', alpha=0.7)
+    found = dict(lw=1, ls='--', alpha=0.7)       # refined (final) value
+    static = dict(lw=1, ls=':', alpha=0.9)       # value before the sweep refinement
     for sub, arm in zip(cols, arms):   # one column per arm: Left, Right
         mine = [c for c in channels if c['arm'] == arm]
         sub.suptitle(f'{arm} arm', fontsize=12, fontweight='bold')
-        # top to bottom: focus, ETL offset, ETL amplitude, optimized beam FWHM across the image
-        a1, ao, a2, a0 = sub.subplots(4, 1, height_ratios=[1, 1, 1, 1.15])
+        # top to bottom: focus, ETL offset, ETL amplitude, sweep refinement (offset | amplitude), optimized beam
+        ax = sub.subplot_mosaic([['f', 'f'], ['o', 'o'], ['a', 'a'], ['ro', 'ra'], ['p', 'p']],
+                                height_ratios=[1, 1, 1, 1, 1.15])
+        a1, ao, a2, aro, ara, a0 = (ax[k] for k in ('f', 'o', 'a', 'ro', 'ra', 'p'))
         for c in mine:
             name = f"{c['zoom']} {c['laser']}"
             col = f"C{keys.index((c['zoom'], c['laser'])) % 10}"
@@ -139,10 +143,24 @@ def report_figure(result):
             a1.plot(f - c['f_um'], w, color=col, label=name, **line)
             v, x = np.array(c['offset_curve'], dtype=float).T
             ao.plot(v, (x - c['fov_um'] / 2) / 1000, color=col, **line)
-            ao.axvline(c['offset'], color=col, **found)
+            ao.axvline(c.get('offset_static', c['offset']), color=col, **static)
             a, w = np.array(c['amp_curve'], dtype=float).T
             a2.plot(a, w, color=col, **line)
-            a2.axvline(c['amplitude'], color=col, **found)
+            a2.axvline(c.get('amplitude_search', c['amplitude']), color=col, **static)
+            ref = c.get('refine_curve') or []
+            a_s = round(c.get('amplitude_search', c['amplitude']), 3)
+            for amp_used in dict.fromkeys(q[1] for q in ref if q[1] in (a_s, round(c['amplitude'], 3))):
+                pts = sorted((q[0], q[2]) for q in ref if q[1] == amp_used and np.isfinite(q[2]))
+                if len(pts) > 1:
+                    aro.plot(*np.array(pts).T, color=col, **line)
+            pts = sorted((q[1], q[2]) for q in ref if q[0] == round(c['offset'], 3) and np.isfinite(q[2]))
+            if len(pts) > 1:
+                ara.plot(*np.array(pts).T, color=col, **line)
+            for axx, before, after in ((aro, c.get('offset_static'), c['offset']),
+                                       (ara, c.get('amplitude_search'), c['amplitude'])):
+                if ref:
+                    axx.axvline(before, color=col, label='before refinement' if c is mine[0] else None, **static)
+                    axx.axvline(after, color=col, label='refined (used)' if c is mine[0] else None, **found)
             x_mm = np.asarray(c['profile_x_um']) / 1000
             a0.plot(x_mm, c['profile_fwhm_um'], 'o', ms=2, mew=0, alpha=0.35, color=col)
             a0.plot(x_mm, c['profile_smooth_um'], '-', lw=2, color=col,
@@ -152,10 +170,12 @@ def report_figure(result):
         ao.set(title='ETL offset: waist to the image middle', xlabel='ETL offset (V)',
                ylabel='waist - middle (mm)')
         a2.set(title='ETL amplitude: uniform needle', xlabel='ETL amplitude (V)', ylabel='max FWHM (um)')
+        aro.set(title='Refine offset (sweep on)', xlabel='ETL offset (V)', ylabel='largest FWHM (um)')
+        ara.set(title='Refine amplitude (sweep on)', xlabel='ETL amplitude (V)', ylabel='largest FWHM (um)')
         a0.set(title='Optimized beam FWHM along its axis (ASLM)', xlabel='image x, left to right (mm)',
                ylabel='FWHM (um)', xlim=(0, max(c['fov_um'] for c in mine) / 1000) if mine else None)
         a0.set_ylim(0, 1.6 * max([np.max(c['profile_fwhm_um']) for c in mine] or [1]))   # room for the legend
-        for ax in (a1, ao, a2, a0):
+        for ax in (a1, ao, a2, aro, ara, a0):
             ax.title.set_fontweight('bold')
             ax.title.set_fontsize(10)
             ax.xaxis.label.set_fontsize(9)
@@ -168,6 +188,8 @@ def report_figure(result):
         if mine:
             a1.legend(fontsize=7, frameon=False)
             a0.legend(fontsize=7, frameon=False, loc='upper center')
+            if any(c.get('refine_curve') for c in mine):
+                aro.legend(fontsize=7, frameon=False)
     t = bottom.subplots()
     t.axis('off')
     t.text(0.01, 1, '\n'.join(lines + [''] + notes), family='monospace', fontsize=8, va='top', transform=t.transAxes)

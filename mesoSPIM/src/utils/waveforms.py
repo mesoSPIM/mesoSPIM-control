@@ -88,6 +88,15 @@ def tunable_lens_ramp(
     Switching from a left to right ETL ramp is possible by exchanging the
     rise and fall periods.
 
+    The LAST sample is the offset. An analog output holds its last sample after
+    its task stops, so between sweeps -- between Live frames, after a snap, after
+    a stack -- the ETL rests at its offset, whatever the amplitude (the arm that
+    is switched off already gets a constant offset). Before, it rested at offset - amplitude, so the
+    average drive (and with it the slowly settling ETL focus) depended on the
+    amplitude, on the time between Live frames and on the shutter. Inside a
+    continuous sweep this is one sample (1/samplerate), far shorter than the
+    ETL response time, and it lies after the flyback, outside the exposure.
+
     Units of parameters
     samplerate: Integer
     sweeptime:  Seconds
@@ -119,6 +128,8 @@ def tunable_lens_ramp(
     array[delaysamples:delaysamples+risesamples] = risearray
     # fall phase
     array[delaysamples + risesamples : delaysamples + risesamples + fallsamples] = fallarray
+    # rest at the offset between sweeps: the AO line holds this sample (see the docstring)
+    array[-1] = offset
 
     return np.array(array)
 

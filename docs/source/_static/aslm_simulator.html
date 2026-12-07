@@ -82,9 +82,10 @@
   <div class="row"><label for="scenario">Scenario (from ASLM notes)</label><select id="scenario" style="grid-column: span 2"></select></div>
   <div class="row"><label for="sensor">Sensor preset</label><select id="sensor" style="grid-column: span 2"></select></div>
   <div class="btns">
-    <button id="bLoad" class="sec" title="Read the timing, camera and one arm's ETL/galvo/laser settings from a mesoSPIM-control config (.py). For a user config that uses include(), select it together with its hardware file (Ctrl+click). The file is parsed, not run, and stays on this computer.">Load mesoSPIM config (.py)&hellip;</button>
+    <button id="bLoad" class="sec" title="Read the timing, camera and one arm's ETL/galvo/laser settings from a mesoSPIM-control config (.py). A user config's include() file (its hardware file) is loaded with it: automatically when the simulator is opened from mesoSPIM-control (Utils menu); in a web browser, select the config folder once when asked, or select both files together (Ctrl+click). The files are parsed, not run, and stay on this computer.">Load mesoSPIM config (.py)&hellip;</button>
     <select id="arm" hidden title="Which illumination arm's ETL/galvo/laser settings to use"><option value="l">Left arm</option><option value="r">Right arm</option></select>
     <input type="file" id="cfgFile" accept=".py" multiple hidden>
+    <input type="file" id="cfgDir" webkitdirectory multiple hidden>
   </div>
   <div id="cfgInfo"></div>
   <div class="row"><label for="goal">Optimize for</label><select id="goal" style="grid-column: span 2">
@@ -95,7 +96,7 @@
   </select></div>
   <div class="note" id="goalNote"></div>
   <div class="btns">
-    <button id="bOpt" title="Exposure (Speed/SNR goals) and camera_line_interval from the goal (slit width at that exposure); sweeptime so 3τ ETL settling + readout fill the ETL ramp; camera/laser timing; galvo frequency snapped to integer half-periods per exposure; ETL fitted to the rolling shutter.">Optimize all</button>
+    <button id="bOpt" title="Exposure (Speed/SNR goals) and camera_line_interval from the goal (slit width at that exposure); sweeptime so 3τ ETL settling + readout fill the ETL ramp; camera/laser timing; galvo frequency snapped to an even number of half-periods per exposure (flat dose); ETL fitted to the rolling shutter.">Optimize all</button>
     <button id="bFit" class="sec" title="Keep line interval and sweeptime. Set camera/laser delays and fit ETL amplitude/offset to the rolling shutter.">Fit ETL/camera/laser</button>
     <button id="bEtl" class="sec" title="Only fit ETL amplitude and offset so the beam waist follows the centre of the virtual slit.">Fit ETL only</button>
   </div>
@@ -192,7 +193,7 @@ const SPEC = [
   ['Camera', [
     ['aslm', 'ASLM mode (rolling shutter)', true, '', 'Off: all lines exposed together, ETL frozen at offset'],
     ['t_exp', 'camera_exposure_time', 20, 'ms'],
-    ['dtL', 'camera_line_interval', 0.0718, 'ms', 'Iris 15: 10.26 µs × (scan_line_delay+1)'],
+    ['dtL', 'camera_line_interval', 0.0718, 'ms', 'Line time. Hamamatsu and PCO: camera_line_interval. Photometrics (Iris 15): set by scan_line_delay, 10.26 µs × (scan_line_delay+1); camera_line_interval is ignored'],
     ['cam_delay', 'camera_delay_%', 10, '%'],
     ['sweeptime', 'sweeptime', 267.34, 'ms'],
   ]],
@@ -328,6 +329,7 @@ function buildPanel() {
   $('goal').onchange = () => { $('goalNote').textContent = GOAL_NOTE[$('goal').value](); };
   $('bLoad').onclick = () => $('cfgFile').click();
   $('cfgFile').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) loadConfigFiles(f); };
+  $('cfgDir').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) addIncludesFromFolder(f.map(x => [x.webkitRelativePath || x.name, x])); };
   $('arm').onchange = () => { if (LOADED) applyConfig(); };
   for (const id of ['view', 'zoom', 'lock', 'sweep']) $(id).addEventListener('change', () => draw(LAST));
   $('kymoBox').addEventListener('toggle', () => draw(LAST));   // canvas has no size while collapsed
@@ -379,14 +381,24 @@ function markChanged() {
   if (!ch.length) { box.innerHTML = ''; return; }
   const a = LOADED ? LOADED.arm : 'l';
   const cfgLines = [], skipped = [];
+  const swap = LOADED && LOADED.etlSwap;
+  let etlChanged = false;
   for (const [k] of ch) {
     if (!(k in CFG_KEYS)) { if (/^(etl_amp|etl_off|g_amp|g_off)$/.test(k)) skipped.push(k); continue; }
+    if (swap && /^etl_(delay|rise|fall)$/.test(k)) { etlChanged = true; continue; }
+    if (k === 'dtL' && P.dtQ > 0) {   // Photometrics: the line time is set by scan_line_delay (camera_line_interval is ignored)
+      const n = Math.round(P.dtL / 0.01026 - 1);
+      cfgLines.push(`# Photometrics: line time = 10.26 us x (scan_line_delay + 1) = ${(0.01026 * (n + 1)).toFixed(5)} ms; outside the startup dict:`,
+        `# camera_parameters['scan_line_delay'] = ${n}`);
+      continue;
+    }
     const [key, f] = CFG_KEYS[k];
     cfgLines.push(`'${key.replace('{a}', a)}' : ${fv(+(P[k] * f).toPrecision(8))},`);
-    if (k === 'dtL' && P.dtQ > 0) {
-      const n = Math.round(P.dtL / 0.01026 - 1);
-      cfgLines.push(`# Photometrics: line time = 10.26 us x (scan_line_delay + 1); camera_parameters['scan_line_delay'] : ${n}  (${(0.01026 * (n + 1)).toFixed(5)} ms)`);
-    }
+  }
+  if (etlChanged) {   // reversed ramp: panel delay = delay + rising, ramp = falling, flyback = rising
+    const pr = v => fv(+v.toPrecision(8));
+    cfgLines.push(`'etl_${a}_delay_%' : ${pr(P.etl_delay - P.etl_fall)},`, `'etl_${a}_ramp_rising_%' : ${pr(P.etl_fall)},`,
+      `'etl_${a}_ramp_falling_%' : ${pr(P.etl_rise)},`);
   }
   if (skipped.length) cfgLines.push(`# not listed: ETL/galvo voltages (${skipped.join(', ')}) depend on the model calibration, not your instrument's`);
   box.innerHTML = `<div class="box chgbox"><b>&#9679; ${ch.length} value${ch.length > 1 ? 's' : ''} changed</b> from ${esc(BASE_SRC)} ` +
@@ -527,10 +539,32 @@ function pyExec(src, env, onInclude) {
 }
 
 let LOADED = null;
+const baseName = s => s.split(/[\\/]/).pop();
 async function loadConfigFiles(files) {
-  const base = s => s.split(/[\\/]/).pop();
   const texts = {};
   for (const f of files) texts[f.name] = await f.text();
+  loadConfigTexts(texts);
+}
+// An include() file a browser page cannot open by itself: the user picks the config folder once, and each missing
+// include is found there by its path as written in the config (e.g. 'hardware/x_hw.py'), else by its file name.
+// entries: [[path relative to the picked folder, File], ...]. Only needed in a plain browser: inside mesoSPIM-control
+// the app reads the include files itself and calls loadConfigTexts() with all of them.
+async function addIncludesFromFolder(entries) {
+  if (!LOADED) return;
+  const norm = s => s.replace(/\\/g, '/').replace(/^\.\//, '');
+  const texts = { ...LOADED.texts };
+  for (const [, inc] of LOADED.missing) {
+    const want = norm(inc), b = baseName(want);
+    const hits = entries.filter(([p]) => baseName(p) === b)
+      .sort(([p], [q]) => (norm(q).endsWith('/' + want) - norm(p).endsWith('/' + want)) || p.length - q.length);
+    if (hits.length) texts[b] = await hits[0][1].text();
+  }
+  loadConfigTexts(texts);
+}
+// texts: {file name: source}. The root (the user file) is the one no other file includes; its include() files are
+// matched by file name. Called after the file dialog, by addIncludesFromFolder() and by mesoSPIM-control.
+function loadConfigTexts(texts) {
+  const base = baseName;
   const refs = new Set();
   for (const t of Object.values(texts)) for (const m of t.matchAll(/^include\(\s*['"]([^'"]+)['"]\s*\)/gm)) refs.add(base(m[1]));
   const roots = Object.keys(texts).filter(n => !refs.has(n));
@@ -541,7 +575,7 @@ async function loadConfigFiles(files) {
     pyExec(texts[nm], env, f => { const b = base(f); if (b in texts) exec(b, [...stack, nm]); else missing.push([nm, f]); });
   };
   for (const r of (roots.length ? roots : Object.keys(texts))) exec(r, []);
-  LOADED = { env, names: used, roots: roots.length ? roots : Object.keys(texts), missing, arm: 'l', camera: env.camera };
+  LOADED = { env, names: used, roots: roots.length ? roots : Object.keys(texts), missing, arm: 'l', camera: env.camera, texts };
   $('arm').hidden = false; $('arm').value = 'l';
   applyConfig();
 }
@@ -553,7 +587,7 @@ function applyConfig() {
   const info = [], notes = [];
   const note = (lvl, txt) => notes.push(`<li class="${lvl}">${txt}</li>`);
   const num = v => typeof v === 'number' && Number.isFinite(v);
-  for (const [f, inc] of L.missing) note('bad', `${esc(f)} includes <code>${esc(inc)}</code>, which was not loaded: select both files together (Ctrl+click in the file dialog)`);
+  for (const [f, inc] of L.missing) note('bad', `${esc(f)} includes <code>${esc(inc)}</code>, which was not loaded. A web page cannot open it by itself: <button type="button" class="sec" onclick="document.getElementById('cfgDir').click()">Select the config folder&hellip;</button> (the folder that holds ${esc(f)}; only the included file is read), or load both files together (Ctrl+click).`);
   if (!st || typeof st !== 'object') {
     note('bad', 'No <code>startup</code> dict found: nothing loaded. Is this a mesoSPIM-control config?');
     $('cfgInfo').innerHTML = `<div class="box"><b>Config:</b> ${esc(L.names.join(' + '))}<ul class="checks">${notes.join('')}</ul></div>`;
@@ -577,20 +611,30 @@ function applyConfig() {
   // timing
   take('camera_exposure_time', 't_exp', 1000);
   take('sweeptime', 'sweeptime', 1000);
-  take('camera_line_interval', 'dtL', 1000);
-  take('camera_delay_%', 'cam_delay'); take('camera_pulse_%', 'cam_pulse'); take('samplerate', 'samplerate');
+  // The line time: camera_line_interval for Hamamatsu and PCO; a Photometrics camera ignores that key and reads lines
+  // every 10.26 us x (scan_line_delay + 1)
   if (env.camera === 'Photometrics' && num(cp.scan_line_delay)) {
-    const d = +(0.01026 * (cp.scan_line_delay + 1)).toPrecision(6);
-    if (num(set.dtL) && Math.abs(set.dtL - d) > 1e-4 * d)
-      note('warn', `camera_line_interval = ${fv(set.dtL)} ms is not used by the Photometrics camera: its line time is 10.26 &micro;s &times; (scan_line_delay + 1) = ${fv(d)} ms (scan_line_delay = ${cp.scan_line_delay}). Using ${fv(d)} ms. Set camera_line_interval to ${fv(d / 1000)} to keep the config consistent.`);
-    set.dtL = d;
-  }
+    set.dtL = +(0.01026 * (cp.scan_line_delay + 1)).toPrecision(6);
+    info.push(`Line time (Photometrics): 10.26 &micro;s &times; (scan_line_delay + 1) = ${fv(set.dtL)} ms (scan_line_delay = ${cp.scan_line_delay}). camera_line_interval is not used by this camera (only by Hamamatsu and PCO).`);
+  } else take('camera_line_interval', 'dtL', 1000);
+  take('camera_delay_%', 'cam_delay'); take('camera_pulse_%', 'cam_pulse'); take('samplerate', 'samplerate');
   if (typeof st.camera_sensor_mode === 'string') set.aslm = st.camera_sensor_mode === 'ASLM';
   // one illumination arm
   take(`etl_${a}_delay_%`, 'etl_delay'); take(`etl_${a}_ramp_rising_%`, 'etl_rise'); take(`etl_${a}_ramp_falling_%`, 'etl_fall');
   take(`galvo_${a}_frequency`, 'g_freq'); take(`galvo_${a}_amplitude`, 'g_amp'); take(`galvo_${a}_offset`, 'g_off');
   take(`galvo_${a}_duty_cycle`, 'g_duty'); take(`galvo_${a}_phase`, 'g_phase');
   take(`laser_${a}_delay_%`, 'las_delay'); take(`laser_${a}_pulse_%`, 'las_pulse');
+  // A reversed ETL ramp (mesoSPIM: rise and fall exchanged, usually the right arm) sweeps during its 'falling' part,
+  // after the short 'rising' flyback. The model has delay, sweep, flyback: the sweep starts at delay + rising and
+  // the flyback moves after it (laser off then, so the timing checks are the same). Exported back by markChanged().
+  L.etlSwap = num(set.etl_delay) && num(set.etl_rise) && num(set.etl_fall) && set.etl_fall > set.etl_rise;
+  if (L.etlSwap) {
+    const d = set.etl_delay, r = set.etl_rise, f = set.etl_fall;
+    Object.assign(set, { etl_delay: +(d + r).toPrecision(8), etl_rise: f, etl_fall: r });
+    info.push(`ETL ${A}: reversed ramp (falling ${fv(f)} % &gt; rising ${fv(r)} %): the sweep is the falling part, ` +
+      `starting at delay + rising = ${fv(set.etl_delay)} %. Shown here as delay ${fv(set.etl_delay)} %, ` +
+      `ramp ${fv(f)} %, flyback ${fv(r)} %; config lines are written back as etl_${a}_* rising/falling.`);
+  }
   // sensor preset (lines per step, line-interval limits) if the sensor matches one
   const sp = SENSORS.find(s => s[1] === set.N_px && s[2] === set.N_perp && Math.abs(s[3] - set.dx) < 1e-6);
   // fresh model calibration: a scenario may have changed it
@@ -710,8 +754,8 @@ function optimizeAll(goal = $('goal').value) {
   const R = P.t_exp + (steps - 1) * P.dtL;
   const ramp = rampForReadout(R);                       // ETL settling (3 tau) + readout + 1% margin
   P.sweeptime = +(ramp / (P.etl_rise / 100)).toFixed(2);
-  const n = Math.max(1, Math.round(P.t_exp * 2 * P.g_freq / 1000));
-  P.g_freq = r4(n * 1000 / (2 * P.t_exp));             // integer galvo half-periods per exposure
+  const n = Math.max(2, 2 * Math.round(P.t_exp * P.g_freq / 1000));
+  P.g_freq = r4(n * 1000 / (2 * P.t_exp));             // even number of galvo half-periods per exposure: flat dose
   P.g_amp = r4(1.1 * (P.N_perp * P.dx / P.M) / 2 / P.g_k);
   fitTiming();
 }
@@ -1519,14 +1563,24 @@ function metrics(S) {
   add(lOn <= m.tCam + 1e-6 && lOff >= m.tEnd - 1e-6 ? 'ok' : 'bad', `Laser on ${lOn.toFixed(1)}–${lOff.toFixed(1)} ms covers exposure ${m.tCam.toFixed(1)}–${m.tEnd.toFixed(1)} ms`);
   // Not an exact integer: the strip of y where the beam is when the exposure starts and ends gets one pass
   // fewer (or one more), a band of (fraction x sweep height). With ASLM off it is one horizontal line.
+  // Only an EVEN number of half-periods gives every row the same dose: a whole galvo period crosses each row twice
+  // wherever it starts, while a leftover half-period starts at the galvo phase of that line (n-1, n or n+1 passes).
   const nHP = Math.max(1, Math.round(halfPer)), dHPs = halfPer - nHP, dHP = Math.abs(dHPs);
-  const fGood = nHP * 1000 / (2 * p.t_exp), bandUm = dHP * 2 * Math.abs(p.g_amp * p.g_k);
-  if (dHP < 5e-4 && halfPer >= 0.95) add('ok', `Galvo: ${halfPer.toFixed(3)} half-periods per exposure (integer)`);
-  else add(dHP < 0.1 && halfPer >= 0.9 ? 'warn' : 'bad',
+  const bandUm = dHP * 2 * Math.abs(p.g_amp * p.g_k);
+  const fFor = n => +(n * 1000 / (2 * p.t_exp)).toFixed(3);
+  const gKey = `galvo_${LOADED ? LOADED.arm : 'l'}_frequency`;
+  const nEven = Math.max(2, 2 * Math.round(halfPer / 2));
+  if (dHP < 5e-4 && halfPer >= 0.95 && nHP % 2 === 0) add('ok', `Galvo: ${halfPer.toFixed(3)} half-periods per exposure (even: flat dose)`);
+  else if (dHP < 5e-4 && halfPer >= 0.95)
+    add('bad', `Galvo: ${nHP} half-period${nHP > 1 ? 's' : ''} per exposure, an odd number: rows get ${nHP - 1}, ${nHP} or ${nHP + 1} ` +
+      `passes depending on the galvo phase when the line starts (&plusmn;${(100 / nHP).toFixed(0)}% dose, diagonal stripes). ` +
+      `Use an even number: set ${gKey} to ${nHP > 1 ? `${fFor(nHP - 1)} or ` : ''}${fFor(nHP + 1)} Hz, ` +
+      `or change the exposure (${nHP > 1 ? `${+(1000 * (nHP - 1) / (2 * p.g_freq)).toFixed(3)} or ` : ''}${+(1000 * (nHP + 1) / (2 * p.g_freq)).toFixed(3)} ms at ${+p.g_freq.toFixed(3)} Hz)`);
+  else add(dHP < 0.1 && halfPer >= 0.9 && nHP % 2 === 0 ? 'warn' : 'bad',
     `Galvo: ${halfPer.toFixed(3)} half-periods per exposure, not an integer: a ~${bandUm.toFixed(0)} µm band along y gets ` +
     `${dHPs < 0 ? `${nHP - 1}` : `${nHP + 1}`} instead of ${nHP} passes (${(100 * (dHPs < 0 ? nHP - 1 : nHP + 1) / nHP).toFixed(0)}% dose; ` +
     `${p.aslm ? 'spread into diagonal stripes by the rolling shutter' : 'one horizontal line with ASLM off'}). ` +
-    `Set galvo_l_frequency to ${+fGood.toFixed(3)} Hz`);
+    `Set ${gKey} to ${fFor(nEven)} Hz (${nEven} half-periods, an even number)`);
   const sweepCovers = (() => { const c0 = m.FOVy / 2 + (p.g_off - p.g_vc) * p.g_k, a0 = Math.abs(p.g_amp * p.g_k); return c0 - a0 <= 0 && c0 + a0 >= m.FOVy; })();
   add(stripe < 0.03 ? 'ok' : stripe < 0.08 ? 'warn' : 'bad', `Dose stripes along y: coefficient of variation (SD / mean) ${(100 * stripe).toFixed(1)}%` +
     (stripe >= 0.03 && Math.abs(halfPer - Math.round(halfPer)) < 0.01 && Math.round(halfPer) % 2 === 1

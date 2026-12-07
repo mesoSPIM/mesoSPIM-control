@@ -17,7 +17,7 @@ Change sensor size, pixel size, exposure, line interval, sweeptime, delays and g
   during its exposure that cause it,
 * a simulated camera frame of a phantom with cell bodies, filaments and autofluorescence,
 * pass/warn checks for the ASLM timing rules (slit width vs. light-sheet length, ETL settling before the first line (≥ 3τ, τ = ETL response time), readout vs. ETL ramp,
-  integer galvo half-periods per exposure, laser coverage).
+  an even number of galvo half-periods per exposure (an odd number gives dose stripes), laser coverage).
 
 Light-sheet thickness is given as FWHM throughout; w\ :sub:`0` (1/e² radius) and the 1/e² diameter are shown
 as auxiliary values. The simulator is in beta. The default beam is a measured Benchtop beam: 561 nm, length
@@ -43,12 +43,17 @@ calibration (µm per volt), which is a model value, not part of a config. The pl
 time in the centre line's exposure (left) and the dose per row (right), both with y vertical. The check reports the coefficient of variation (standard deviation / mean) of the dose over all lines (central 90% of rows, each line relative to its own
 mean).
 
-**Load mesoSPIM config (.py)** reads a mesoSPIM-control config and checks its timing. For a user config that
-uses ``include()``, select it together with its hardware file (Ctrl+click). The file is parsed, not run. It reads the
+**Load mesoSPIM config (.py)** reads a mesoSPIM-control config and checks its timing. Select only the user config:
+the hardware file its ``include()`` names is loaded with it. Opened from mesoSPIM-control (**Utils → ASLM scan
+simulator**), this is automatic. In a web browser a page cannot open a second file by itself, so it asks once:
+**Select the config folder…** (the folder that holds the user config; only the included file is read), or select both
+files together (Ctrl+click). The files are parsed, not run. It reads the
 camera (sensor size, pixel size, binning), the start zoom (magnification from ``pixelsize``), exposure, line interval,
-sweeptime, camera delay and one arm's ETL timing, galvo and laser settings (pick left or right). For a Photometrics
-camera the line interval comes from ``scan_line_delay`` (10.26 µs × (n+1)), and a ``camera_line_interval`` that
-disagrees is flagged. Optics (beam length, waist) are not in a config and stay as set; ETL voltages are refitted,
+sweeptime, camera delay and one arm's ETL timing, galvo and laser settings (pick left or right). A reversed ETL ramp
+(rising and falling exchanged, usually the right arm) sweeps during its falling part; it is shown as delay + rising,
+ramp = falling, flyback = rising, and its changed values are written back as the arm's own rising/falling keys. The line time
+is ``camera_line_interval`` for Hamamatsu and PCO cameras. A Photometrics camera ignores that key: its line time is
+10.26 µs × (``scan_line_delay`` + 1), and the simulator reads it from there. Optics (beam length, waist) are not in a config and stay as set; ETL voltages are refitted,
 because the model's ETL calibration is relative.
 
 **Optimize for** sets the goal of **Optimize all**:
@@ -61,7 +66,8 @@ because the model's ETL calibration is relative.
 For every goal, **Optimize all** sets ``camera_line_interval`` so the slit has the goal's width at the goal's
 exposure (slit lines = slit width × M / pixel size, line interval = exposure / slit lines), within the sensor's
 line-time limits and, for the Iris 15, rounded to 10.26 µs steps. The note under the goal list shows the line
-interval it will set.
+interval it will set. For a Photometrics camera the changed line time is listed as
+``camera_parameters['scan_line_delay']``, not as ``camera_line_interval``.
 
 SNR is for a bright cell lit by the ideal sheet, from the photon rate per pixel (e⁻ per ms of exposure) and the read
 noise in **Optimization targets**; measure the rate as (bright cell − background) / exposure time on your sample, and

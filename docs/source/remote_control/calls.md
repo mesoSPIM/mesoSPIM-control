@@ -41,7 +41,7 @@ For connection details, arguments, polling, and errors, see the
 | `move_relative` | Move selected axes by relative distances. |
 | `zero` | Set the current position of selected axes to zero. |
 | `unzero` | Restore physical coordinates after zeroing selected axes. |
-| `stop` | Stop stage movement. |
+| `stop` | Stop stage movement and end Live, visual or light-sheet alignment mode (`stop_activity` also aborts an acquisition). |
 | `stop_activity` | Stop live mode, an acquisition or a time lapse. |
 | `clear_stuck_operation` | Release a safely verified lost-completion operation. |
 | `open_shutters` | Open the shutters. |

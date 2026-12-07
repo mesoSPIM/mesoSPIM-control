@@ -273,3 +273,22 @@ def test_park_holds_the_last_sample_lasers_off(ni):
     assert park.written[:4] == pytest.approx([1.0] * 4)   # galvo/ETL at the sweep end
     assert park.written[4:] == pytest.approx([0.0] * 4)   # lasers off
     assert park.closed
+
+
+@pytest.mark.parametrize('delay,rise,fall', [(4.38, 86.5, 4.38),    # left arm: ramp in 'rise'
+                                             (0, 4.38, 86.5),       # right arm, reversed: ramp in 'fall'
+                                             (5, 90, 5),            # no rest after the flyback
+                                             (0, 95, 5)])
+def test_etl_ramp_rests_at_the_offset_between_sweeps(delay, rise, fall):
+    """The AO line holds the last sample after a sweep (Live frames, snaps, stacks): it must be the offset, so the
+    ETL rests there whatever the amplitude. Every other sample is the ramp as before."""
+    amp, off = 0.5, 3.5
+    w = tunable_lens_ramp(25000, 0.08332, delay, rise, fall, amp, off)
+    assert w[-1] == off
+    n = len(w)
+    d, r, f = int(n * delay / 100), int(n * rise / 100), int(n * fall / 100)
+    old = np.zeros(n) - amp + off                                   # the ramp before this change
+    old[d:d + r] = amp * (2 * np.arange(r) / r - 1) + off
+    old[d + r:d + r + f] = amp * (1 - 2 * np.arange(f) / f) + off
+    np.testing.assert_allclose(w[:-1], old[:-1])
+    assert np.all(tunable_lens_ramp(25000, 0.08332, delay, rise, fall, 0.0, off) == off)   # amplitude 0: flat
