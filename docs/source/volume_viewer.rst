@@ -193,6 +193,21 @@ What is on screen
 * The picture is never silently black: with nothing to draw it says what it is
   waiting for, and a thin bar along the top shows while data is still loading.
 
+.. figure:: ../screenshots/VolumeViewer-MountainLionON-1.png
+   :alt: Volume Viewer, 3D maximum projection of 15 tiles in two channels at Detail 27 µm
+   :width: 100%
+
+   A larger acquisition in **3D**: 15 tiles at 5x in two channels, 561 nm and
+   638 nm, with **Detail** at 27 µm, a coarse copy that is drawn quickly.
+
+.. figure:: ../screenshots/VolumeViewer-MountainLionON-2.png
+   :alt: Volume Viewer, the same acquisition at Detail 6.8 µm
+   :width: 100%
+
+   The same acquisition, zoomed in, with **Detail** at 6.8 µm: drawn from a
+   finer copy, so thin fibres stand out.
+   Both images: sample acquisition and preparation by Marie Darche.
+
 Moving around
 ~~~~~~~~~~~~~
 
