@@ -207,7 +207,14 @@ What is on screen
 
    The same optic nerve, zoomed in, with **Detail** at 6.8 µm: drawn from a
    finer copy, so thin fibres stand out.
-   Both images: sample acquisition and preparation by Marie Darche.
+
+.. figure:: ../screenshots/VolumeViewer-MountainLionON-2(colorblind-friendly).png
+   :alt: Volume Viewer, the same mountain lion optic nerve with 638 nm in cyan instead of red
+   :width: 100%
+
+   The same view, colour-blind friendly: 638 nm is shown in cyan instead of
+   red, so it stays apart from the amber 561 nm channel.
+   All three images: sample acquisition and preparation by Marie Darche.
 
 Moving around
 ~~~~~~~~~~~~~
