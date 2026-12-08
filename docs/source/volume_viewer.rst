@@ -214,7 +214,14 @@ What is on screen
 
    The same view, colour-blind friendly: 638 nm is shown in cyan instead of
    red, so it stays apart from the amber 561 nm channel.
-   All three images: sample acquisition and preparation by Marie Darche.
+
+.. figure:: ../screenshots/VolumeViewer-MountainLionON-3(colorblind-friendly).png
+   :alt: Volume Viewer, the same mountain lion optic nerve turned to another angle
+   :width: 100%
+
+   The same optic nerve and colours, turned with the mouse to look at it from
+   another angle.
+   All four images: sample acquisition and preparation by Marie Darche.
 
 Moving around
 ~~~~~~~~~~~~~
