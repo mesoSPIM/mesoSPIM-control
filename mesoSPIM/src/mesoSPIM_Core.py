@@ -310,7 +310,7 @@ class mesoSPIM_Core(QtCore.QObject):
         """Callback: ImageWriter has finished end_acquisition cleanup."""
         self._writer_end_done = True
 
-    def _wait_for_end_image_series(self, timeout_s=30.0):
+    def _wait_for_end_image_series(self, timeout_s=30.0, give_up_s=None):
         """Poll the event loop until Camera and ImageWriter both signal completion.
 
         This replaces the old BlockingQueuedConnection on sig_end_image_series.
@@ -319,11 +319,15 @@ class mesoSPIM_Core(QtCore.QObject):
 
         Args:
             timeout_s (float): Number of seconds to wait before printing a warning
+            give_up_s (float | None): Stop waiting after this many seconds (None: wait forever)
         """
         total_time_elapsed = 0
         start_time = time.time()
         deadline = time.time() + timeout_s
         while not (self._camera_end_done and self._writer_end_done):
+            if give_up_s is not None and time.time() - start_time > give_up_s:
+                raise TimeoutError(f'camera_done={self._camera_end_done}, writer_done={self._writer_end_done} '
+                                   f'after {give_up_s:.0f} s')
             QtWidgets.QApplication.processEvents(QtCore.QEventLoop.AllEvents, 50)
 
             if time.time() > deadline:
@@ -1046,10 +1050,53 @@ class mesoSPIM_Core(QtCore.QObject):
         else:
             if row is None:
                 self.save_acquisition_table(acq_list)
-            self.prepare_acquisition_list(acq_list)
-            self.run_acquisition_list(acq_list)
-            self.close_acquisition_list(acq_list)
+            self._current_acq = None
+            try:
+                self.prepare_acquisition_list(acq_list)
+                self.run_acquisition_list(acq_list)
+                self.close_acquisition_list(acq_list)
+            except Exception as e:
+                # Uncaught, the error reaches only the console: the log just ends and the GUI
+                # keeps showing the last status message, which looks like a hang.
+                self._fail_acquisition_list(e, acq_list)
             self.sig_update_gui_from_state.emit()
+
+    def _fail_acquisition_list(self, error, acq_list):
+        '''An error ended the acquisition list: log it, tell the user, and clean up as Stop does.
+
+        Every cleanup step is attempted even if an earlier one fails: the error may have come
+        before the DAQ tasks or the camera series were set up.
+        '''
+        acq = self._current_acq
+        where = (f' (acquisition {self.acquisition_count + 1} of {self.total_acquisition_count}: '
+                 f'{acq["filename"]})') if acq is not None else ''
+        logger.exception(f'Acquisition list failed{where}: {error!r}')
+
+        def attempt(step, what):
+            try:
+                step()
+            except Exception as e:
+                logger.error(f'After the failed acquisition, {what} failed: {e!r}')
+
+        attempt(self.laserenabler.disable_all, 'disabling the lasers')
+        attempt(self.close_shutters, 'closing the shutters')
+        # Same order as Stop: stop() tells the camera and writer to abort (queued), then the
+        # series is ended so that both threads release their buffers and files.
+        self.sig_state_request.emit({'state': 'idle'})
+        attempt(self.stop, 'stopping')
+        if acq is not None:
+            attempt(self.close_image_series, 'closing the DAQ tasks')
+            self._camera_end_done = False
+            self._writer_end_done = False
+            self.sig_end_image_series.emit(acq, acq_list)
+            attempt(lambda: self._wait_for_end_image_series(give_up_s=60.0), 'ending the image series')
+
+        self.send_status_message_to_gui('Acquisition failed: see the warning and the log')
+        self.sig_warning.emit(f'The acquisition failed and was stopped{where}:\n\n'
+                              f'{type(error).__name__}: {error}\n\n'
+                              f'The full traceback is in the log file.')
+        self.sig_finished.emit()
+
 
     def get_free_disk_space(self, acq_list):
         """Take the disk location of the first file and compute the free disk space"""
@@ -1132,6 +1179,7 @@ class mesoSPIM_Core(QtCore.QObject):
         """
         for acq in acq_list:
             if not self.stopflag:
+                self._current_acq = acq  # for _fail_acquisition_list()
                 self.prepare_acquisition(acq, acq_list)
                 self.run_acquisition(acq, acq_list)
                 self.close_acquisition(acq, acq_list)
