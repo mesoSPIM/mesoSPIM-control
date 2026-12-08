@@ -357,12 +357,7 @@ class AcquisitionModel(QtCore.QAbstractTableModel):
 
     def saveModel(self, filename):
         ''' Saves the acquisition table as a CSV file '''
-        keys = self._table.get_keylist()
-        with open(filename, 'w', newline='') as file:
-            writer = csv.DictWriter(file, fieldnames=keys)
-            writer.writeheader()
-            for acq in self._table:
-                writer.writerow(dict(acq))
+        self._table.save_csv(filename)
 
     def setTable(self, table):
         self.modelAboutToBeReset.emit()

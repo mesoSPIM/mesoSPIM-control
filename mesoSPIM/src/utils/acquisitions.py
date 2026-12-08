@@ -5,12 +5,15 @@ acquisitions.py
 Helper classes for mesoSPIM acquisitions
 '''
 from pathlib import Path
+import copy
+import csv
 import indexed
 import os.path
 import re
 import logging
 logger = logging.getLogger(__name__)
 from ..plugins.utils import get_image_writer_name_for_file_extension, get_image_writer_from_name
+from .utility_functions import replace_with_underscores
 
 # The time index a time lapse writes into the file names of the acquisition table. It goes
 # in front of the last ending, so 'Sample.ome.zarr' becomes 'Sample.ome_Time003.zarr'. Only
@@ -27,6 +30,20 @@ def without_time_index(filename):
     back unchanged.
     '''
     return TIME_INDEX.sub('', filename)
+
+
+# The endings of the data files the writers make, with '.ome' of '.ome.zarr'.
+DATA_FILE_ENDINGS = {'.h5', '.tif', '.tiff', '.btf', '.tf2', '.tf8', '.raw', '.sham', '.zarr', '.ome', '.n5'}
+
+
+def dataset_stem(filename):
+    '''A data file's name without its file endings and without a time lapse's mark:
+    'Sample.h5' -> 'Sample', 'Sample.ome.zarr' -> 'Sample', 'Sample.ome_Time003.zarr' ->
+    'Sample'. Only known data file endings go, so 'Mouse.v2.h5' -> 'Mouse.v2'.'''
+    stem = without_time_index(filename)
+    while os.path.splitext(stem)[1].lower() in DATA_FILE_ENDINGS:
+        stem = os.path.splitext(stem)[0]
+    return stem
 
 
 def with_time_index(filename, time_index):
@@ -358,6 +375,32 @@ class AcquisitionList(list):
         Here, a list of capitalized keys is returned for usage as a table header
         '''
         return self[0].get_keylist()
+
+    def save_csv(self, path):
+        ''' Writes the acquisition table to a CSV file, in the format Load Table reads. '''
+        with open(path, 'w', newline='') as file:
+            writer = csv.DictWriter(file, fieldnames=self.get_keylist())
+            writer.writeheader()
+            for acq in self:
+                writer.writerow(dict(acq))
+
+    def without_time_index(self):
+        ''' A copy of the list with a time lapse's mark taken out of every file name, as the
+        operator wrote the table before the time lapse marked it. '''
+        table = copy.deepcopy(self)
+        for acq in table:
+            acq['filename'] = without_time_index(acq['filename'])
+        return table
+
+    def table_path(self):
+        ''' Where a run of this list keeps its acquisition table: in the folder the writers put
+        the MAX projections and metadata files, named after the first dataset without its file
+        extensions, e.g. 'Sample.ome.zarr' -> 'Sample_acq_table.csv'. '''
+        acq = self[0]
+        # the same path as mesoSPIM_ImageWriter.prepare_acquisition() gives the writer; the
+        # writers put 'MAX_...tif' and '..._meta.txt' beside it
+        uri = os.path.realpath(acq['folder'] + '/' + replace_with_underscores(acq['filename']))
+        return os.path.join(os.path.dirname(uri), dataset_stem(os.path.basename(uri)) + '_acq_table.csv')
 
     def get_acquisition_time(self, framerate):
         '''

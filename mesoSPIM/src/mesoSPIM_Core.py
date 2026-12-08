@@ -276,6 +276,7 @@ class mesoSPIM_Core(QtCore.QObject):
         self.state['state'] = 'idle'
         self.time_counter = 0
         self.timelapse_active = False
+        self.timelapse_table_saved = False
         self.timelapse_waiting_for_finish = False
         self.timelapse_tpoints = 0
         self.timelapse_interval_sec = 0
@@ -1043,6 +1044,8 @@ class mesoSPIM_Core(QtCore.QObject):
                                   '(stage_parameters in the config) - stopping!\n' + text)
             self.sig_finished.emit()
         else:
+            if row is None:
+                self.save_acquisition_table(acq_list)
             self.prepare_acquisition_list(acq_list)
             self.run_acquisition_list(acq_list)
             self.close_acquisition_list(acq_list)
@@ -1091,6 +1094,23 @@ class mesoSPIM_Core(QtCore.QObject):
             logger.error(f'Acquisition stopped: {message}')
             self.sig_warning.emit(f'Acquisition stopped: a stage move was refused by the soft limits.\n{message}')
             self.stop()
+
+    def save_acquisition_table(self, acq_list):
+        ''' Keeps a copy of the acquisition table beside the dataset, so the table that made a
+        dataset can be loaded again with Load Table. A time lapse keeps one table, without the
+        time points' marks in its file names, saved at its first time point. A failure is
+        logged and does not stop the run. '''
+        if self.timelapse_active:
+            if self.timelapse_table_saved:
+                return
+            self.timelapse_table_saved = True
+        try:
+            table = acq_list.without_time_index()
+            path = table.table_path()
+            table.save_csv(path)
+            logger.info(f'Acquisition table saved: {path}')
+        except Exception as e:
+            logger.error(f'Saving the acquisition table failed: {e}')
 
     def prepare_acquisition_list(self, acq_list):
         ''' Housekeeping: Prepare the acquisition list '''
@@ -1715,6 +1735,7 @@ class mesoSPIM_Core(QtCore.QObject):
         list's filenames.'''
         self.time_counter = 0
         self.timelapse_active = True
+        self.timelapse_table_saved = False
         self.timelapse_tpoints = tpoints
         self.timelapse_interval_sec = time_interval_sec
         self.timelapse_waiting_for_finish = False
