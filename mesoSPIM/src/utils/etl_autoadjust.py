@@ -5,16 +5,18 @@ For each zoom, arm (Left, Right) and laser the routine
    (the waist position is linear in the offset: a line fit, 2-4 images),
 2. focuses the detection (F) on the beam: smallest beam FWHM within +/- F_RANGE_UM (FWHM^2 is a parabola
    in F: parabola vertex steps, 6-8 images),
-3. finds the ETL amplitude that makes the beam a uniform "needle" across the field of view (the waist
-   follows the camera rolling shutter): the curvature of FWHM^2 along the beam is a parabola in the
-   amplitude with its minimum at the needle (parabola vertex steps, 2-5 images),
-4. refines offset and amplitude WITH THE SWEEP RUNNING, minimising the largest FWHM across the image (the
-   worst z resolution): the static centring of step 1 is not the best swept offset when the ETL has not
-   settled (it creeps for minutes after a voltage change) or its focus is not linear in the voltage, and the
-   step-3 curvature is fooled by a bump in the profile. Line searches with expanding steps, bracketed, then
-   parabola vertex steps (8-16 images). The final setting is the MEASURED one with the smallest largest FWHM.
-   (Largest FWHM, not max/min: with a wrong offset and the right amplitude the sheet is evenly thicker, which
-   max/min does not see.)
+3. with the ETL sweep running, solves offset and amplitude from the waist TRACKING ERROR: three images, at the
+   offset and at +/- a known step dV. For a Gaussian beam FWHM^2 = w0^2 + s^2 e^2 (e: distance of the waist from
+   the exposed line), so the differences of FWHM^2 between the three images give e along the whole image, with
+   its sign, in ETL volts - independent of w0, of the divergence s and of the ETL gain (tracking_error()). A line
+   through it is the offset error (its value in the middle) and the amplitude error (its slope): one Newton step.
+   2-3 steps of 3 images converge from a 20 % wrong amplitude and a waist 15 % of the field off.
+4. keeps doing that while the ETL settles: a liquid lens creeps for minutes after its mean drive changed (on the
+   benchtop the Right waist moved 70 um in 5 min after a 0.1 V offset change, enough to thicken the sheet by a
+   third). The loop follows the ideal offset until it moves less than SETTLE_DRIFT_PER_MIN, or SETTLE_MAX_S
+   have passed (then the result is the last solution, and the drift is a warning in the report).
+The ETL settings hold for the camera exposure time and line interval of the run: the exposed line lags the
+rolling-shutter front by half the exposure, so e.g. 20 -> 10 ms moves the best offset by amplitude x 5 ms / ramp time.
 No grids: each search starts from the stored (or current) value and fits the physical model.
 A beam that is not uniform enough (max/min FWHM > UNIFORMITY_MAX) is recorded and the run goes on with
 the other arms, lasers and zooms, so the report shows all of them; the run then fails at the end. Any
@@ -56,14 +58,15 @@ OFFSET_PROBE_V = 0.25        # second offset, from the start one: the waist must
 OFFSET_TOL = 0.005           # waist this close to the middle (fraction of the field): done
 OFFSET_MAX_STEPS = 6
 AMP_RANGE_V = (0.0, 1.0)     # allowed ETL amplitudes
-AMP_START_V = 0.3            # start amplitude when none is stored
-AMP_STEP_V = 0.05            # second amplitude: half the start one, or this above a start below 2x this
-AMP_TOL_V = 0.005            # parabola steps stop when the vertex is this close to a measured amplitude
-AMP_MAX_STEPS = 5
 ETL_V_LIMITS = (0.0, 5.0)    # hard ETL input limits: offset +/- amplitude must stay inside (damage beyond)
-REFINE_SHIFT_FOV = 0.02      # sweep refinement: first step = the voltage that moves the waist by this x FOV
-REFINE_STEP_V = (0.003, 0.05)   # ... clipped to this range; it doubles while going downhill
-REFINE_MAX_STEPS = 8         # per line search
+TRACK_SHIFT_FOV = (0.12, 0.3)   # sweep solve: images at the offset +/- the voltage that moves the waist by the
+                             # beam length L (where FWHM^2 has doubled), within these limits x FOV
+TRACK_TOL_FOV = 0.004        # solved: offset and amplitude errors move the waist by less than this x FOV (10 um at 5x) ...
+TRACK_TOL_L = 0.1            # ... or this x L if that is more (0.1 L: the sheet is 0.5 % thicker)
+TRACK_MAX_STEPS = 8          # Newton steps (3 images each) to get there; it takes 2-3
+SETTLE_WINDOW_S = 40.0       # settled: the ideal offset, followed over this time (and >= 3 steps), ...
+SETTLE_DRIFT_PER_MIN = 0.75  # ... moves the waist by less than this x the tolerance above per minute (8 um/min at 5x)
+SETTLE_MAX_S = 120.0         # stop following a drifting ETL after this time per arm and channel (warning in the report)
 UNIFORMITY_MAX = 1.3         # max / min FWHM along the beam: 30 % widening accepted (1.1 was not reachable at 5x on the benchtop)
 COVERAGE_MIN = 0.8           # the beam must be measured over this fraction of the field of view
 CENTER_TOL = 0.05            # waist centring tolerance, fraction of the field of view
@@ -71,6 +74,7 @@ FOCUS_CONTRAST = 0.8         # best focus FWHM must be below this x the widest v
 LR_F_WARN_UM = 20.0          # Left/Right focus difference above this: warning in the report
 INTENSITY = 20               # laser intensity, %; halved on saturation
 N_FRAMES = 3                 # snaps per setting, median
+SATURATED_MIN_PX = 30        # the beam is saturated when at least this many pixels of the median image are at full scale
 ARMS = ('Left', 'Right')
 
 
@@ -121,7 +125,19 @@ def measure(img, px_um):
     res['uniformity'] = float(fw.max() / fw.min())
     p = np.polyfit(res['x_um'], res['fwhm_um'] ** 2, 2)   # FWHM^2 along the beam: parabola (Gaussian beam)
     res['curv'] = float(p[0])                                # 0 for a uniform needle
-    res['waist_x_fit_um'] = float(-p[1] / (2 * p[0])) if p[0] > 0 else np.nan   # also outside the image
+    x = res['x_um']
+    v = float(-p[1] / (2 * p[0])) if p[0] > 0 else np.nan
+    half = (x[-1] - x[0]) / 2
+    if not x[0] - half <= v <= x[-1] + half:
+        # Waist more than half the measured range outside it: there the vertex of the parabola is a long
+        # extrapolation of its curvature, which noise decides for a wide, dim, far-defocused beam (on the benchtop
+        # it put a waist that was 1.3 fields outside into the image, and the offset search stopped there). Far
+        # from the waist the FWHM grows linearly, FWHM = s |x - xw|: the root of a line, on the thin side.
+        k = np.polyfit(x, res['fwhm_um'], 1)
+        v = float(-k[1] / k[0]) if k[0] != 0 else np.nan
+        if x[0] <= v <= x[-1]:
+            v = np.nan
+    res['waist_x_fit_um'] = v                                # also outside the image
     return res
 
 
@@ -133,6 +149,41 @@ def _vertex(pts, w=None):
         return None
     v = -p[1] / (2 * p[0])
     return float(v), float(np.polyval(p, v)), p
+
+
+def tracking_error(r_mid, r_hi, r_lo, delta_v):
+    """Waist tracking error of a swept (ASLM) beam, from three measure() results at ETL offsets V, V + delta_v and
+    V - delta_v (same amplitude). Returns dict(x_um, err_v, alpha, beta, d2) or None if it cannot be measured.
+
+    err_v(x) = V - (the offset that would put the waist on the exposed line at x). With e the waist distance from
+    the exposed line and g the waist travel per volt, FWHM^2 = w0^2 + s^2 e^2 (Gaussian beam), so
+        D+ = FWHM^2(V + dV) - FWHM^2(V) = s^2 (2 e g dV + g^2 dV^2),   D- likewise with -dV,
+        e / g = dV / 2 x (D+ - D-) / (D+ + D-).
+    w0, s, g and anything else common to the three images (detection blur, a bump in the beam) cancel; D+ + D- is
+    the same everywhere, so its median is used. alpha, beta: line fit err_v = alpha + beta xi, xi = -1..1 across
+    the field of view (one pass of outlier rejection): alpha is the offset error, beta the amplitude error seen at
+    the image edge."""
+    rs = (r_mid, r_hi, r_lo)
+    if any(r is None for r in rs):
+        return None
+    fov = r_mid['fov_um']
+    lo, hi = max(r['x_um'][0] for r in rs), min(r['x_um'][-1] for r in rs)
+    x = r_mid['x_um'][(r_mid['x_um'] >= lo) & (r_mid['x_um'] <= hi)]
+    if len(x) < 8 or x[-1] - x[0] < 0.5 * fov:
+        return None
+    f2 = [np.interp(x, r['x_um'], r['fwhm_um']) ** 2 for r in rs]
+    dp, dm = f2[1] - f2[0], f2[2] - f2[0]
+    den = float(np.median(dp + dm))
+    if den <= 0:
+        return None
+    err = delta_v / 2 * (dp - dm) / den
+    xi = (x - fov / 2) / (fov / 2)
+    k = np.polyfit(xi, err, 1)
+    res = err - np.polyval(k, xi)
+    ok = np.abs(res) <= max(3 * 1.4826 * np.median(np.abs(res - np.median(res))), 1e-6)
+    if ok.sum() >= 8:
+        k = np.polyfit(xi[ok], err[ok], 1)
+    return dict(x_um=x, err_v=err, alpha=float(k[1]), beta=float(k[0]), d2=den / 2)   # d2 = (s g dV)^2
 
 
 class Calibrator:
@@ -153,12 +204,17 @@ class Calibrator:
             raise Aborted('Aborted by the user.')
 
     def image(self):
-        """Median of N_FRAMES snaps; halves the intensity and retakes while saturated."""
+        """Median of N_FRAMES snaps; halves the intensity and retakes while the BEAM is saturated: at least
+        SATURATED_MIN_PX pixels at full scale in the median image. A bright particle drifting through the beam
+        saturates a few pixels of one frame only, and must not dim the laser (on the benchtop two such particles
+        took it from 33 to 8 %, and the defocused beam of the first image was then too faint to be found)."""
         while True:
             self.check_abort()
             frames = [self.rig.snap() for _ in range(N_FRAMES)]
-            if not any(saturation(f)[0] for f in frames):
-                return np.median(np.stack(frames).astype(float), axis=0)
+            med = np.median(np.stack(frames), axis=0)
+            saturated, _, n = saturation(med.astype(frames[0].dtype))
+            if not (saturated and n >= SATURATED_MIN_PX):
+                return med.astype(float)
             if self.intensity <= 1:
                 raise AutoadjustError('Image saturated even at 1 % laser intensity: reduce the camera exposure.')
             self.intensity = max(1, self.intensity // 2)
@@ -300,7 +356,7 @@ class Calibrator:
         probe = OFFSET_PROBE_V if pts[0][0] <= (lo + hi) / 2 else -OFFSET_PROBE_V
         for _ in range(OFFSET_MAX_STEPS):
             best = sorted(pts, key=lambda q: abs(q[1] - center))
-            if abs(best[0][1] - center) <= OFFSET_TOL * fov:
+            if abs(best[0][1] - center) <= OFFSET_TOL * fov and len(best) > 1:   # 2 points: the gain (um/V)
                 break
             if len(best) < 2:   # the probe: away from the start, the other side if that gave no waist
                 v = next((v for v in (pts[0][0] + probe, pts[0][0] - probe) if round(v, 3) not in tried), None)
@@ -321,122 +377,109 @@ class Calibrator:
         set_off(v)
         return v, sorted(pts), rs[v]
 
-    def amplitude(self, arm, offset, px_um, label, a_start, r0):
-        """ETL amplitude that makes the beam a uniform needle across the field of view. The curvature of FWHM^2
-        along the beam is a parabola in the amplitude, with its minimum (0, flat) at the needle. Points:
-        amplitude 0 (r0, the centred-waist image of the offset step), the start amplitude and half of it (or
-        AMP_STEP_V above a small one); then the vertex of the parabola through the lowest point and its neighbours
-        (AMP_STEP_V steps downhill while not bracketed), measured, until it is within AMP_TOL_V of a measured
-        amplitude. 2-5 images. Returns (amplitude, [(amplitude, max FWHM)], measurement)."""
-        a_min, a_max = AMP_RANGE_V[0], min(AMP_RANGE_V[1], offset - ETL_V_LIMITS[0], ETL_V_LIMITS[1] - offset)
-        set_amp = lambda a: self.rig.set_etl(arm, offset=offset, amplitude=a)
-        seen, rs = {0.0: r0['curv']}, {0.0: r0}
+    def refine(self, arm, off, px_um, label, um_per_v, r0):
+        """Offset and amplitude with the sweep running, and settled (steps 3 and 4 of the module docstring).
+        off: the static centring offset; um_per_v: waist travel per ETL volt, signed (both from the offset step);
+        r0: the static, focused beam at that offset: its length L sets the size of the +/- dv step (the waist
+        moves by L: FWHM^2 doubles, a clear signal also for a long beam at low zoom) and the tolerance.
+        Each step: images at the offset and +/- dv -> tracking_error() -> offset -= alpha, and the amplitude
+        scaled by G / (G + beta), G = fov / 2 / um_per_v being the volts the ETL must sweep from the middle to
+        the edge of the image (the first amplitude is |G|: the ramp as long as the camera readout). Steps go on
+        until the solution holds still (see SETTLE_*). Returns (offset, amplitude, measurement, info)."""
+        fov = r0['fov_um']
+        L = r0['min_fwhm_um'] / np.sqrt(r0['curv']) if r0['curv'] > 0 else fov   # FWHM^2 = w^2 (1 + (x / L)^2)
 
-        def at(a):
-            a = round(float(np.clip(a, a_min, a_max)), 3)
-            if a not in seen:
-                self.say(f'{label}: ETL amplitude {a:.3f} V')
-                r = rs[a] = self.measure_at(set_amp, a, px_um)
-                seen[a] = np.nan if r is None else r['curv']
-            return a
+        def scales(g):   # G, the tolerance and the +/- step, in volts, for the gain g
+            return (fov / 2 / g, max(TRACK_TOL_FOV * fov, TRACK_TOL_L * L) / abs(g),
+                    float(np.clip(L, TRACK_SHIFT_FOV[0] * fov, TRACK_SHIFT_FOV[1] * fov)) / abs(g))
+        G, tol, dv = scales(um_per_v)
+        now = getattr(self.rig, 'now', time.time)
+        set_etl = lambda v: self.rig.set_etl(arm, offset=v[0], amplitude=v[1])
 
-        a = at(a_start if a_start >= AMP_STEP_V else AMP_START_V)
-        at(a / 2 if a >= 2 * AMP_STEP_V else a + AMP_STEP_V)   # spread points: a robust first parabola
-        for _ in range(AMP_MAX_STEPS):
-            pts = sorted((x, y) for x, y in seen.items() if np.isfinite(y))
-            if len(pts) < 3:
-                raise AutoadjustError(f'{label}: beam not measurable in the ETL amplitude search.')
-            i = min(range(len(pts)), key=lambda j: pts[j][1])
-            if 0 < i < len(pts) - 1:   # bracketed: vertex of the lowest point and its neighbours
-                fit = _vertex(pts[i - 1:i + 2])
-                a = round(fit[0], 3) if fit else pts[i][0]
-                if fit is None or min(abs(a - x) for x in seen) < AMP_TOL_V:
-                    break
-            else:                      # downhill
-                a = round(float(np.clip(pts[i][0] + (AMP_STEP_V if i else -AMP_STEP_V), a_min, a_max)), 3)
-                if a in seen:
-                    break
-            at(a)
-        a = min((x for x in seen if np.isfinite(seen[x])), key=lambda x: abs(x - a))   # nearest measured
-        r = rs[a]
-        if r is None or r['coverage'] < COVERAGE_MIN:
-            raise AutoadjustError(f'{label}: beam not measurable across the field of view at ETL amplitude {a} V.')
-        return a, sorted((x, q['max_fwhm_um']) for x, q in rs.items() if q is not None), r
-
-    def refine(self, arm, off, amp, r, px_um, label, um_per_v):
-        """Offset and amplitude with the sweep running: minimise the largest (smoothed) FWHM across the image.
-        Line search in the offset, then in the amplitude, then once more in the offset if the amplitude moved.
-        um_per_v: waist travel per ETL volt (from the offset step), sets the first step. Returns
-        (offset, amplitude, measurement, [(offset, amplitude, largest FWHM)]); the result is the best MEASURED
-        setting, so a noisy or poorly fitted step can never make it worse than the step-3 result."""
-        step0 = float(np.clip(REFINE_SHIFT_FOV * r['fov_um'] / max(abs(um_per_v), 1e-9), *REFINE_STEP_V))
-        tol = max(REFINE_STEP_V[0] / 2, step0 / 4)
-        seen = {(round(off, 3), round(amp, 3)): r}
+        def fit(o, a):   # inside the allowed ranges, with room for the +/- dv images
+            a = float(np.clip(a, 0.01, AMP_RANGE_V[1]))
+            lo = max(OFFSET_RANGE_V[0], ETL_V_LIMITS[0] + a) + dv
+            hi = min(OFFSET_RANGE_V[1], ETL_V_LIMITS[1] - a) - dv
+            if lo > hi:
+                raise AutoadjustError(f'{label}: ETL offset {o:.3f} V with amplitude {a:.3f} V does not fit in '
+                                      f'{ETL_V_LIMITS} V.')
+            return round(float(np.clip(o, lo, hi)), 4), round(a, 4)
 
         def cost(q):
             return q['max_fwhm_um'] if q is not None and q['coverage'] >= COVERAGE_MIN else np.inf
 
-        def at(o, a):
-            key = (round(o, 3), round(a, 3))
-            if key not in seen:
-                self.say(f'{label}: sweep refinement, offset {key[0]:.3f} V, amplitude {key[1]:.3f} V')
-                seen[key] = self.measure_at(lambda v: self.rig.set_etl(arm, offset=v[0], amplitude=v[1]), key, px_um)
-            return cost(seen[key])
-
-        def line(f, x0, lo, hi):
-            """Minimise f over [lo, hi] from x0: x0 +/- step0; downhill with doubling steps until bracketed;
-            then the vertex of the parabola through the best point and its neighbours, until it is within tol of
-            a measured point. Returns the best measured x."""
-            xs = {}
-
-            def go(x):
-                x = round(float(np.clip(x, lo, hi)), 3)
-                if x not in xs:
-                    xs[x] = f(x)
-                return x
-            for x in (x0, x0 - step0, x0 + step0):
-                go(x)
-            step = step0
-            for _ in range(REFINE_MAX_STEPS):
-                pts = sorted((x, y) for x, y in xs.items() if np.isfinite(y))
-                if len(pts) < 2:
-                    break
-                i = min(range(len(pts)), key=lambda j: pts[j][1])
-                if 0 < i < len(pts) - 1:      # bracketed
-                    fit = _vertex(pts[i - 1:i + 2])
-                    if fit is None:
+        o, a = fit(off, abs(G))
+        a_start, t0, track, first_ok, drift, settled, regained = a, now(), [], None, np.nan, False, 0
+        while True:
+            self.check_abort()
+            self.say(f'{label}: sweep solve {len(track) + 1}, offset {o:.3f} V, amplitude {a:.3f} V')
+            rs = [self.measure_at(set_etl, v, px_um) for v in ((o, a), (o + dv, a), (o - dv, a))]
+            e = tracking_error(*rs, dv)
+            if e is None:
+                raise AutoadjustError(f'{label}: beam not measurable with the sweep running '
+                                      f'(ETL offset {o:.3f} V, amplitude {a:.3f} V).')
+            # the gain seen by the three images: D+ + D- = 2 (s g dV)^2, s^2 = the static curvature. The static
+            # gain of the offset step can be far off (a waist well outside the image is poorly located: 33 instead
+            # of 7 um/mV on the benchtop, so the first amplitude was 5x too small and the +/- step invisible)
+            g_seen = np.sqrt(e['d2'] / r0['curv']) / dv if r0['curv'] > 0 else abs(um_per_v)
+            if not 0.6 < g_seen / abs(um_per_v) < 1.6 and regained < 3 and not track:
+                self.say(f'{label}: waist travel {abs(um_per_v) / 1000:.1f} -> {g_seen / 1000:.1f} um/mV (seen with the sweep)')
+                um_per_v, regained = float(np.sign(um_per_v) * g_seen), regained + 1
+                G, tol, dv = scales(um_per_v)
+                o, a = fit(off, abs(G))
+                a_start = a
+                continue
+            ratio = (G + e['beta']) / G     # ETL volts swept / volts needed
+            if ratio < 0.2:
+                raise AutoadjustError(f'{label}: the beam waist does not follow the rolling shutter (it sweeps '
+                                      f'{ratio:+.1f} x the needed way). Check the ETL ramp direction (rising/falling '
+                                      'swapped between the arms), the camera scan direction and the timing.')
+            ideal = (o - e['alpha'], a / ratio)
+            # solved: both errors are small against the +/- dv images. Not < tol: a drifting ETL leaves an offset
+            # error at every step, and the amplitude error of one step is noisy (+/- 2 % on the benchtop Right
+            # arm); both are dealt with below, by following and by averaging, not by calling the step unsolved
+            ok = abs(e['beta']) < dv / 4 and abs(e['alpha']) < dv / 4
+            track.append(dict(t=now() - t0, offset=o, amplitude=a, ideal_offset=ideal[0], ideal_amplitude=ideal[1],
+                              alpha=e['alpha'], beta=e['beta'], max_fwhm_um=cost(rs[0]), solved=ok,
+                              x_um=e['x_um'], err_um=e['err_v'] * um_per_v, r=rs[0]))
+            first_ok = (len(track) - 1 if first_ok is None else first_ok) if ok else None
+            t = track[-1]['t']
+            if first_ok is not None:   # the amplitude does not drift: median of the solved steps (noise), not the last one
+                ideal = (ideal[0], float(np.median([q['ideal_amplitude'] for q in track[first_ok:]][-7:])))
+            o, a = fit(*ideal)
+            if first_ok is not None:   # solved: now follow the ideal offset until it holds still
+                win = [q for q in track[first_ok:] if q['t'] >= t - SETTLE_WINDOW_S]
+                if len(win) >= 3 and (len(win) < len(track) - first_ok or t - win[0]['t'] >= SETTLE_WINDOW_S):
+                    span = win[-1]['t'] - win[0]['t']
+                    slope = (np.polyfit([q['t'] - t for q in win], [q['ideal_offset'] for q in win], 1)[0]
+                             if span >= 1.0 else 0.0)   # no time passed (simulated rig): no rate from the noise
+                    drift = float(slope * um_per_v * 60)   # um/min, + towards larger x
+                    settled = abs(drift) <= SETTLE_DRIFT_PER_MIN * tol * abs(um_per_v) and abs(e['alpha']) < tol
+                    if settled:
                         break
-                    x = round(fit[0], 3)
-                    if min(abs(x - q) for q in xs) < tol:
-                        break
-                else:                         # best at an end: go further that way, doubling the step
-                    step *= 2
-                    x = round(float(np.clip(pts[i][0] + (step if i else -step), lo, hi)), 3)
-                    if x in xs:               # at the range limit
-                        break
-                go(x)
-            finite = [(y, x) for x, y in xs.items() if np.isfinite(y)]
-            return min(finite)[1] if finite else x0
-
-        def off_range(a):
-            return (max(OFFSET_RANGE_V[0], ETL_V_LIMITS[0] + a), min(OFFSET_RANGE_V[1], ETL_V_LIMITS[1] - a))
-
-        def amp_range(o):
-            return AMP_RANGE_V[0], min(AMP_RANGE_V[1], o - ETL_V_LIMITS[0], ETL_V_LIMITS[1] - o)
-
-        o = line(lambda v: at(v, amp), off, *off_range(amp))
-        a = line(lambda v: at(o, v), amp, *amp_range(o))
-        if abs(a - amp) > step0:   # the amplitude moved a lot: the best offset may have too
-            o = line(lambda v: at(v, a), o, *off_range(a))
-        finite = [(cost(q), k) for k, q in seen.items() if np.isfinite(cost(q))]
-        if not finite:
-            raise AutoadjustError(f'{label}: beam not measurable in the sweep refinement.')
-        best = min(finite)[1]
-        self.rig.set_etl(arm, offset=best[0], amplitude=best[1])
-        curve = sorted((k[0], k[1], cost(q)) for k, q in seen.items())
-        self.say(f'{label}: sweep refinement: offset {off:.3f} -> {best[0]:.3f} V, amplitude {amp:.3f} -> '
-                 f'{best[1]:.3f} V, largest FWHM {cost(r):.1f} -> {cost(seen[best]):.1f} um ({len(seen) - 1} images)')
-        return best[0], best[1], seen[best], curve
+            if t > SETTLE_MAX_S or (first_ok is None and len(track) >= TRACK_MAX_STEPS and not any(
+                    q['solved'] for q in track)):
+                break
+        if not any(q['solved'] for q in track):
+            raise AutoadjustError(f'{label}: the sweep solve did not converge in {len(track)} steps (last ETL '
+                                  f'offset {o:.3f} V, amplitude {a:.3f} V).')
+        r = self.measure_at(set_etl, (o, a), px_um)
+        last = track[-1]
+        if cost(last['r']) < 0.9 * cost(r):   # a poorly fitted last step can never make it worse than the one before
+            o, a, r = last['offset'], last['amplitude'], last['r']
+            set_etl((o, a))
+        if not np.isfinite(cost(r)):
+            raise AutoadjustError(f'{label}: beam not measurable across the field of view with the sweep running.')
+        lin = last['err_um'] - np.polyval(np.polyfit(last['x_um'], last['err_um'], 1), last['x_um'])
+        info = dict(track=[{k: v for k, v in q.items() if k != 'r'} for q in track], amplitude_start=a_start,
+                    settled=settled, drift_um_per_min=drift, seconds=now() - t0, images=3 * len(track) + 1,
+                    beam_length_um=float(L), tolerance_um=float(tol * abs(um_per_v)),
+                    nonlinearity_rms_um=float(lin.std()))
+        self.say(f'{label}: sweep solve: offset {off:.3f} -> {o:.3f} V, amplitude {a_start:.3f} -> {a:.3f} V, '
+                 f'largest FWHM {cost(r):.1f} um, {len(track)} steps in {info["seconds"]:.0f} s, '
+                 + ('settled' if settled else 'NOT settled') + f' (waist drift {drift:+.1f} um/min)')
+        info['um_per_v'] = float(um_per_v)
+        return o, a, r, info
 
     # ---------------------------------------------------------------- run
     def run(self, job):
@@ -461,8 +504,7 @@ class Calibrator:
                     rig.set_laser(laser)
                     stored = read_channel_settings(job['file'], laser, zoom) if os.path.isfile(job['file']) else None
                     key = 'etl_l_offset' if arm == 'Left' else 'etl_r_offset'
-                    off_start, amp_start = ((stored[key], stored[key.replace('offset', 'amplitude')]) if stored
-                                            else rig.etl(arm))
+                    off_start = stored[key] if stored else rig.etl(arm)[0]
                     rig.set_etl(arm, offset=off_start, amplitude=0.0)
                     f_start = f_found.get(laser) or (stored or {}).get('f_abs') or rig.f()
                     t0 = time.time()
@@ -477,14 +519,22 @@ class Calibrator:
                         off, off_curve, r0 = self.offset(arm, px_um, label, off_start)
                     f, f_curve = self.focus(f_start, px_um, label)
                     f_found.setdefault(laser, f)
-                    amp, amp_curve, r = self.amplitude(arm, off, px_um, label, amp_start, r0)
-                    um_per_v = np.polyfit(*np.array(off_curve, dtype=float).T, 1)[0] if len(off_curve) > 1 else 1e4
-                    off_static, amp_search = off, amp
-                    off, amp, r, refine_curve = self.refine(arm, off, amp, r, px_um, label, um_per_v)
+                    pts = np.array(off_curve, dtype=float)   # gain: a waist far outside the image is poorly located
+                    near = pts[np.abs(pts[:, 1] - r0['fov_um'] / 2) <= r0['fov_um']]
+                    pts = near if len(near) > 1 and np.ptp(near[:, 0]) > 0.02 else pts
+                    um_per_v = np.polyfit(pts[:, 0], pts[:, 1], 1)[0]
+                    off_static = off
+                    r0 = self.measure_at(lambda v: rig.set_etl(arm, offset=v, amplitude=0.0), off, px_um) or r0   # focused
+                    off, amp, r, info = self.refine(arm, off, px_um, label, um_per_v, r0)
+                    track = info['track']
                     ch = dict(zoom=zoom, laser=laser, arm=arm, f_um=f, offset=off, amplitude=amp,
-                              offset_static=off_static, amplitude_search=amp_search, refine_curve=refine_curve,
+                              offset_static=off_static, amplitude_search=info['amplitude_start'], track=track,
+                              refine_curve=sorted((q['offset'], q['amplitude'], q['max_fwhm_um']) for q in track),
+                              amp_curve=sorted((q['amplitude'], q['max_fwhm_um']) for q in track),
+                              settled=info['settled'], drift_um_per_min=info['drift_um_per_min'],
+                              um_per_v=info['um_per_v'], nonlinearity_rms_um=info['nonlinearity_rms_um'],
                               intensity=self.intensity, focus_curve=f_curve, offset_curve=off_curve,
-                              amp_curve=amp_curve, profile_x_um=r['x_um'], profile_fwhm_um=r['fwhm_um'],
+                              profile_x_um=r['x_um'], profile_fwhm_um=r['fwhm_um'],
                               profile_smooth_um=r['fwhm_smooth_um'], uniformity=r['uniformity'],
                               mean_fwhm_um=float(np.mean(r['fwhm_um'])), fov_um=r['fov_um'],
                               seconds=time.time() - t0)
@@ -514,6 +564,13 @@ def lr_warnings(channels):
     return out
 
 
+def drift_warnings(channels):
+    """Channels whose ETL had not settled when the run moved on."""
+    return [f"{c['zoom']} / {c['laser']} / {c['arm']}: the ETL was still drifting after {SETTLE_MAX_S:.0f} s "
+            f"(waist {c['drift_um_per_min']:+.0f} um/min): let the microscope warm up with the ETLs at these "
+            f"settings and repeat." for c in channels if not c.get('settled', True)]
+
+
 def write_results(path, channels):
     """Write the ETL values and the Left-arm F (else the first arm's) of each (laser, zoom) to the file.
     An arm that was not calibrated keeps its stored values."""
@@ -541,7 +598,7 @@ def run_with_restore(rig, job, progress=None, abort=None):
     result = dict(ok=False, message='', channels=[], warnings=[], job=job, no_beam=False)
     try:
         result['channels'] = cal.run(job)
-        result['warnings'] = lr_warnings(result['channels'])
+        result['warnings'] = lr_warnings(result['channels']) + drift_warnings(result['channels'])
         write_results(job['file'], result['channels'])
         result['ok'] = True
         result['message'] = f'ETL adjustment successful. Saved to {job["file"]}'
@@ -652,6 +709,8 @@ class CoreRig:
     def pixel_size(self, zoom):
         px = getattr(self.cfg, 'pixelsize', {}).get(zoom)
         return float(px) if px else self.cfg.camera_parameters['x_pixel_size_in_microns'] / magnification(zoom)
+
+    now = staticmethod(time.time)   # clock of the settling check (a simulated rig has its own)
 
     def snap(self, timeout_s=10.0):
         """One full-resolution frame (processor chain bypassed), as shown in the camera window."""

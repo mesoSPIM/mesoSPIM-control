@@ -11,6 +11,7 @@ from src.utils import etl_autoadjust as ea
 from src.utils.channel_settings import read_channel_settings
 
 LASERS = ['488 nm', '561 nm']
+SNAP_S = 3.0
 
 
 class SimRig:
@@ -18,6 +19,7 @@ class SimRig:
         self.s = dict(y=0.0, f=5000.0, zoom='4x', laser='488 nm', intensity=50, arm='Left', galvo=2.0, filter='GFP',
                       etl={'Left': [2.0, 0.5], 'Right': [2.0, 0.5]})
         self.beam, self.rng = beam, np.random.default_rng(0)
+        self.clock = 0.0   # simulated seconds: SNAP_S per snap, so the settling check does not wait in real time
 
     def snapshot(self): return {k: (dict((a, list(v)) for a, v in x.items()) if k == 'etl' else x) for k, x in self.s.items()}
     def restore(self, saved): self.s = saved
@@ -37,8 +39,10 @@ class SimRig:
     def etl(self, arm): return tuple(self.s['etl'][arm])
     def set_etl(self, arm, offset, amplitude): self.s['etl'][arm] = [offset, amplitude]
     def pixel_size(self, zoom): return 26.0 / ea.magnification(zoom)
+    def now(self): return self.clock
 
     def snap(self):
+        self.clock += SNAP_S
         assert self.s['galvo'] == 0, 'beam must be static'
         assert self.s['y'] == 6000.0, 'sample must be unloaded'
         if not self.beam:
@@ -170,15 +174,119 @@ def test_sweep_refinement_corrects_a_wrong_static_centring(tmp_path, monkeypatch
         assert c['refine_curve'] and best == min(q[2] for q in c['refine_curve'])  # the best measured one is kept
 
 
-def test_refinement_never_worse_than_the_start(tmp_path, monkeypatch):
-    """On the plain simulated rig the refinement keeps the truth, and its result is never worse than its start."""
+def test_sweep_solve_keeps_the_truth_and_is_never_worse_than_its_start(tmp_path, monkeypatch):
+    """On the plain simulated rig the sweep solve converges in a few steps and its result is not worse than its start."""
     monkeypatch.setattr(ea, 'N_FRAMES', 1)
     path = _file(tmp_path)
     res = ea.run_with_restore(SimRig(), dict(lasers=['561 nm'], zooms=['4x'], filter='Empty', file=path))
     assert res['ok'], res['message']
+    assert not res['warnings'], res['warnings']
     for c in res['channels']:
-        start = next(q[2] for q in c['refine_curve']
-                     if (q[0], q[1]) == (round(c['offset_static'], 3), round(c['amplitude_search'], 3)))
-        final = next(q[2] for q in c['refine_curve'] if (q[0], q[1]) == (round(c['offset'], 3), round(c['amplitude'], 3)))
-        assert final <= start
-        assert abs(c['offset'] - ea.sim_truth(1, 4.0, c['arm'])[1]) < 0.015
+        assert c['settled'] and abs(c['drift_um_per_min']) < 5
+        assert max(c['profile_smooth_um']) <= c['track'][0]['max_fwhm_um'] * 1.02
+        assert abs(c['offset'] - ea.sim_truth(1, 4.0, c['arm'])[1]) < 0.01
+        assert c['track'][-1]['solved'] and len(c['track']) <= 3 + ea.SETTLE_WINDOW_S / (3 * SNAP_S) + 2
+
+
+def _swept(off, amp, arm='Left'):
+    px = 26.0 / 4
+    img = ea.simulate_beam_image((256, 512), px, 1, 4.0, arm, ea.sim_truth(1, 4.0, arm)[0], off, amp, 20,
+                                 np.random.default_rng(0))
+    return ea.measure(img, px)
+
+
+def test_tracking_error_gives_signed_offset_and_amplitude_errors():
+    """Three swept images at V, V + dV, V - dV: alpha is the offset error and beta the amplitude error, with signs."""
+    v0 = ea.sim_truth(1, 4.0, 'Left')[1]
+    needle = 512 * 6.5 / (2 * ea.SIM_GAIN_UM_PER_V)
+    dv = 0.02
+    for d_off, d_amp in ((0.015, -0.03), (-0.01, 0.02), (0.0, 0.0)):
+        o, a = v0 + d_off, needle + d_amp
+        e = ea.tracking_error(_swept(o, a), _swept(o + dv, a), _swept(o - dv, a), dv)
+        assert abs(e['alpha'] - d_off) < 0.003, (d_off, d_amp, e['alpha'])
+        assert abs(e['beta'] - d_amp) < 0.004, (d_off, d_amp, e['beta'])
+    assert ea.tracking_error(_swept(v0, needle), None, _swept(v0 - dv, needle), dv) is None
+
+
+def test_sweep_solve_recovers_from_a_wrong_static_gain(monkeypatch):
+    """The offset step hands over a 5x too large waist travel per volt (a waist far outside the image is poorly
+    located): the first amplitude and the +/- step are 5x too small. The gain seen with the sweep replaces it."""
+    monkeypatch.setattr(ea, 'N_FRAMES', 1)
+    rig = SimRig()
+    rig.s.update(y=6000.0, galvo=0.0, laser='561 nm')
+    f_best, v0 = ea.sim_truth(1, 4.0, 'Left')
+    rig.s['f'] = f_best
+    cal = ea.Calibrator(rig)
+    px = rig.pixel_size('4x')
+    r0 = cal.measure_at(lambda v: rig.set_etl('Left', offset=v, amplitude=0.0), v0, px)
+    off, amp, r, info = cal.refine('Left', v0 + 0.01, px, 'test', 5 * ea.SIM_GAIN_UM_PER_V, r0)
+    assert 0.8 < info['um_per_v'] / ea.SIM_GAIN_UM_PER_V < 1.25, info['um_per_v']
+    assert abs(off - v0) < 0.01 and abs(amp - 512 * 6.5 / (2 * ea.SIM_GAIN_UM_PER_V)) < 0.02, (off, amp)
+
+
+class DriftingRig(SimRig):
+    """The ETL creeps: it acts as if its offset were bias(t) V higher, for static and swept images alike."""
+    def __init__(self, bias):
+        super().__init__()
+        self.bias = bias
+
+    def snap(self):
+        off, amp = self.s['etl'][self.s['arm']]
+        self.s['etl'][self.s['arm']] = [off + self.bias(self.clock), amp]
+        try:
+            return super().snap()
+        finally:
+            self.s['etl'][self.s['arm']] = [off, amp]
+
+
+def test_sweep_solve_follows_a_settling_etl(tmp_path, monkeypatch):
+    """The ETL creeps by 0.1 V (1 mm of waist travel) with a 60 s time constant, restarting at every arm: the
+    solve must keep following it until it holds still, and store the settled offset, not the first solution."""
+    monkeypatch.setattr(ea, 'N_FRAMES', 1)
+    path = _file(tmp_path)
+    rig = DriftingRig(None)
+    t_arm = {}
+    def bias(t):
+        t_arm.setdefault(rig.s['arm'], t)
+        return 0.1 * np.exp(-(t - t_arm[rig.s['arm']]) / 60.0)
+    rig.bias = bias
+    res = ea.run_with_restore(rig, dict(lasers=['561 nm'], zooms=['4x'], filter='Empty', file=path))
+    assert res['ok'], res['message']
+    for c in res['channels']:
+        v0 = ea.sim_truth(1, 4.0, c['arm'])[1]
+        first = next(q for q in c['track'] if q['solved'])
+        assert c['settled'] and c['track'][-1]['t'] - first['t'] >= ea.SETTLE_WINDOW_S
+        assert abs(first['ideal_offset'] - v0) > 0.03       # the first solution was a transient one
+        assert abs(c['offset'] - v0) < 0.012, (c['arm'], c['offset'], v0)
+
+
+def test_etl_still_drifting_is_a_warning(tmp_path, monkeypatch):
+    """An ETL that never holds still: the run stops following it after SETTLE_MAX_S, saves, and warns."""
+    monkeypatch.setattr(ea, 'N_FRAMES', 1)
+    monkeypatch.setattr(ea, 'SETTLE_MAX_S', 120.0)
+    path = _file(tmp_path)
+    rig = DriftingRig(lambda t: 2e-4 * t)       # 2 um/s of waist travel, for ever
+    res = ea.run_with_restore(rig, dict(lasers=['561 nm'], zooms=['4x'], filter='Empty', file=path, arms=['Left']))
+    assert res['ok'], res['message']
+    c, = res['channels']
+    assert not c['settled'] and 80 < abs(c['drift_um_per_min']) < 160, c['drift_um_per_min']
+    assert len(res['warnings']) == 1 and 'still drifting' in res['warnings'][0]
+
+
+def test_ramp_against_the_rolling_shutter_is_reported(tmp_path, monkeypatch):
+    """ETL ramp reversed (rising and falling exchanged): the waist runs against the shutter; a clear error, no file."""
+    monkeypatch.setattr(ea, 'N_FRAMES', 1)
+    path = _file(tmp_path)
+    original = open(path).read()
+
+    class Reversed(SimRig):
+        def snap(self):
+            off, amp = self.s['etl'][self.s['arm']]
+            self.s['etl'][self.s['arm']] = [off, -amp]
+            try:
+                return super().snap()
+            finally:
+                self.s['etl'][self.s['arm']] = [off, amp]
+    res = ea.run_with_restore(Reversed(), dict(lasers=['561 nm'], zooms=['4x'], filter='Empty', file=path))
+    assert not res['ok'] and 'does not follow the rolling shutter' in res['message'], res['message']
+    assert open(path).read() == original

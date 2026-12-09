@@ -238,7 +238,7 @@ loaded.
   the endpoint stalls (a burst over a tokens-per-minute quota is the usual cause), the turn waits
   until the HTTP layer gives up; **Cancel prompt** ends it at once.
 - **A commanded move smaller than `POSITION_TOLERANCE` completes without verifying motion.**
-  Arrival is tested as `abs(observed - target) > tolerance`, so with the default 1.0 µm a 1 µm move
+  Arrival is tested as `abs(observed - target) > tolerance`, so with the default 1.0 µm (5 µm for the focus stage F) a 1 µm move
   from the current position is "already reached" on the first poll and is reported as a successful
   arrival.
 

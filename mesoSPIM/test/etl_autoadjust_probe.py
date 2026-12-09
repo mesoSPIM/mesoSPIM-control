@@ -43,7 +43,7 @@ def probe(noise, seed, report=None):
             rig.s['f'] = start_f
             rig.s['etl'] = {'Left': [start_off, start_amp], 'Right': [start_off, start_amp]}
             images = collections.Counter()
-            cal = ea.Calibrator(rig, lambda m: images.update(k for k in ('ETL offset', 'focus F', 'ETL amplitude') if k in m))
+            cal = ea.Calibrator(rig, lambda m: images.update(k for k in ('ETL offset', 'focus F', 'sweep solve') if k in m))
             try:
                 channels = cal.run(dict(lasers=['561 nm'], zooms=['4x'], filter='Empty', file='no-such-file.csv'))
             except ea.AutoadjustError as e:
@@ -57,7 +57,7 @@ def probe(noise, seed, report=None):
                 print(f"  start F {start_f}, offset {start_off}, amp {start_amp}, {c['arm']:<5}: "
                       f"dF {c['f_um'] - f_true:+6.1f} um  dOffset {c['offset'] - v_true:+.3f} V  "
                       f"dAmp {c['amplitude'] - needle:+.3f} V  max/min {c['uniformity']:.2f}")
-            print('    images per arm:', {k: v / len(channels) for k, v in images.items()})
+            print('    settings per arm (a sweep solve step is 3 images):', {k: v / len(channels) for k, v in images.items()})
             if report:
                 from PyQt5 import QtWidgets
                 from src.utils.etl_autoadjust_gui import report_figure

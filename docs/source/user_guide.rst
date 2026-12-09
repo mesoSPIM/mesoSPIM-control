@@ -154,7 +154,8 @@ stage moves in Y to ``stage_parameters['y_unload_position']``.
 For each zoom, then each arm (Left, Right), then each laser:
 
 1. filter set to the selected one (default *Empty*), galvo amplitude 0, ETL
-   amplitude 0, laser intensity 20 % (halved while the image saturates).  The beam
+   amplitude 0, laser intensity 20 % (halved while the beam saturates; a bright
+   particle that saturates a few pixels of one snap does not count).  The beam
    must then be visible in the image, at the current F, the stored F or within
    ±0.5 and ±1 mm of it.  If it is not, the run stops, nothing is saved, and
    control goes back to the main window with the microscope as it is (Y unloaded,
@@ -178,12 +179,27 @@ For each zoom, then each arm (Left, Right), then each laser:
    stops moving; last, a least-squares parabola with two points where FWHM² has
    doubled (6–8 images).  No clear minimum inside the range (or outside the stage
    F limits): abort;
-4. **amplitude**: the curvature of FWHM² along the beam is a parabola in the ETL
-   amplitude, zero for a uniform "needle" (the waist follows the rolling shutter).
-   From amplitude 0 (the last offset image), the stored (or current) amplitude and
-   half of it, the vertex of the parabola, measured, until it stops moving
-   (2–5 images, range 0–1 V).  Pass: max/min FWHM along the beam ≤ 1.1, measured
-   over at least 80 % of the field of view.
+4. **offset and amplitude with the sweep running**: three images, at the offset and
+   at ± a known step (the voltage that moves the waist by one beam length, 12–30 %
+   of the field of view).  FWHM² grows with the square of the distance between the
+   waist and the exposed line, so the differences between the three images give that
+   distance along the whole image, with its sign and in ETL volts, whatever the waist
+   size, the divergence and the ETL gain.  A line through it is the offset error (in
+   the middle) and the amplitude error (its slope): both are corrected at once, and
+   2–3 such steps converge.  The first amplitude is the one that sweeps the waist
+   across the field of view at the gain found in step 2;
+5. **settling**: the steps go on while the best offset still moves.  A liquid lens
+   creeps for minutes after its mean drive changed (benchtop, Right arm: 70 µm of
+   waist travel in 5 min after a 0.1 V change, a third thicker sheet).  Done when
+   the waist drifts less than about 0.3 % of the field of view per minute over
+   40 s; after 2 min the last solution is taken and the drift is a warning in the
+   report.  Pass: max/min FWHM along the beam ≤ 1.3, measured over at least 80 %
+   of the field of view.
+
+The ETL values hold for the camera exposure time, line interval and ETL ramp timing
+of the run: the exposed line lags the rolling-shutter front by half the exposure, so
+a change from 20 to 10 ms moves the best offset by the amplitude × 5 ms / ramp
+time (about 60 µm of waist travel at 5×).  Repeat the adjustment after changing them.
 
 ETL voltages never leave 0–5 V (offset ± amplitude).  Each setting is measured on
 the median of 3 snaps with the processor chain bypassed, using the Beam Profile
@@ -196,7 +212,9 @@ settings file (other rows unchanged); a Left/Right F difference above 20 µm is
 reported as a warning (light sheets not coplanar?).  In both cases Y, F, zoom,
 filter, shutter, laser, intensity, galvo and ETL settings are restored, and a report
 shows, for the Left arm (left column) and the Right arm (right column), from top to
-bottom: the best focus, the ETL offset and the ETL amplitude searches, and the
+bottom: the best focus, the ETL offset search, the largest FWHM at each step of the
+sweep solve, the settling of the best offset and the waist tracking error along the
+image (what is left is the non-linearity of the sweep and its start and end), and the
 optimized beam FWHM along its axis (left to right of the image), one line per zoom
 and laser, with a table of the results.  **Save as PNG** saves it; **Repeat ETL adjustment** runs it
 again, e.g. after fixing the hardware.  **Abort** stops at the next image.
