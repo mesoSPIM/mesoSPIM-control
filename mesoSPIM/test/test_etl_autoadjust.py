@@ -5,6 +5,7 @@ import sys
 import threading
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from src.utils import etl_autoadjust as ea
@@ -23,6 +24,10 @@ class SimRig:
 
     def snapshot(self): return {k: (dict((a, list(v)) for a, v in x.items()) if k == 'etl' else x) for k, x in self.s.items()}
     def restore(self, saved): self.s = saved
+    def go_to_channel(self, zoom, laser, arm, f):
+        self.s.update(zoom=zoom, laser=laser, arm=arm)
+        if f is not None:
+            self.s['f'] = f
     def begin(self): pass
     def end(self): pass
     def y_unload(self): return 6000.0
@@ -68,7 +73,10 @@ def test_finds_truth_and_writes(tmp_path, monkeypatch):
     before = rig.snapshot()
     res = ea.run_with_restore(rig, dict(lasers=['561 nm'], zooms=['4x'], filter='Empty', file=path))
     assert res['ok'], res['message']
-    assert rig.s == before                                  # state restored
+    # state restored, but left in focus on the adjusted channel with the Left arm selected
+    left = next(c for c in res['channels'] if c['arm'] == 'Left')
+    assert rig.s == dict(before, zoom='4x', laser='561 nm', arm='Left', f=left['f_um'])
+    assert f"F {left['f_um']:.1f} um" in res['message']
     row = read_channel_settings(path, '561 nm', '4x')
     for arm, s in (('Left', 'l'), ('Right', 'r')):
         f_best, v0 = ea.sim_truth(1, 4.0, arm)
@@ -112,7 +120,9 @@ def test_no_beam_operator_focuses_then_repeats(tmp_path, monkeypatch):
     res = ea.run_with_restore(rig, res['job'])   # "Repeat ETL optimization"
     assert res['ok'], res['message']
     assert abs(res['channels'][0]['f_um'] - ea.sim_truth(1, 4.0, 'Left')[0]) < 5
-    assert rig.s == before   # the state from before the first run
+    left = ea.final_channel(res['channels'])
+    assert left['arm'] == 'Left'
+    assert rig.s == dict(before, zoom='4x', laser='561 nm', arm='Left', f=left['f_um'])   # else as before the first run
 
 
 def test_abort(tmp_path):
@@ -136,6 +146,21 @@ def test_non_uniform_goes_on_with_other_arms_then_fails(tmp_path, monkeypatch):
     assert [c['arm'] for c in res['channels']] == ['Left', 'Right']
     assert '4x / 561 nm / Left' in res['message'] and '4x / 561 nm / Right' in res['message'], res['message']
     assert open(path).read() == original and rig.s == before
+    # ... but the operator may save the values anyway ("Save these values anyway" in the report window)
+    assert res['can_apply']
+    res = ea.run_with_restore(rig, dict(res['job'], apply=res['channels']))
+    assert res['ok'] and not res['can_apply'] and 'apply' not in res['job'], res['message']
+    assert sum('saved anyway' in w for w in res['warnings']) == 2
+    row = read_channel_settings(path, '561 nm', '4x')
+    left = next(c for c in res['channels'] if c['arm'] == 'Left')
+    assert row['etl_l_offset'] == pytest.approx(left['offset']) and row['f_abs'] == pytest.approx(left['f_um'], abs=0.1)
+    assert rig.s == dict(before, zoom='4x', laser='561 nm', arm='Left', f=left['f_um'])
+
+
+def test_other_failures_cannot_be_saved(tmp_path):
+    res = ea.run_with_restore(SimRig(beam=False), dict(lasers=['488 nm'], zooms=['4x'], filter='Empty',
+                                                       file=_file(tmp_path)))
+    assert not res['ok'] and not res['can_apply']
 
 
 class BiasedStaticRig(SimRig):
@@ -290,3 +315,56 @@ def test_ramp_against_the_rolling_shutter_is_reported(tmp_path, monkeypatch):
     res = ea.run_with_restore(Reversed(), dict(lasers=['561 nm'], zooms=['4x'], filter='Empty', file=path))
     assert not res['ok'] and 'does not follow the rolling shutter' in res['message'], res['message']
     assert open(path).read() == original
+
+
+def test_offset_and_amplitude_are_fitted_for_the_smallest_largest_error():
+    """A sweep that is not linear leaves a curved tracking error. The line taken out of it (offset, amplitude)
+    must leave the smallest LARGEST error, not the smallest mean square: the sheet is judged by its thickest
+    place. Curve: the benchtop Left arm, 488 nm, 5x (um), +105 at one edge and -42 inside after least squares."""
+    x = np.linspace(0.05, 2.47, 32)
+    e = np.array([105, 85, 66, 47, 28, 12, -4, -19, -32, -39, -42, -41, -39, -36, -31, -25, -18, -10, -2, 5, 10, 14,
+                  17, 19, 20, 19.5, 17, 14, 11, 7, 4, -1.0])
+    xi = (x - 1.258) / 1.258
+    a, b = ea.minimax_line(xi, e)
+    worst = np.abs(e - a - b * xi).max()
+    assert worst < 62 and worst < 0.7 * np.abs(e - np.polyval(np.polyfit(xi, e, 1), xi)).max()
+    noisy = e + np.random.default_rng(1).normal(0, 8, e.size)      # single points do not decide it
+    a2, b2 = ea.minimax_line(xi, noisy)
+    assert abs(a2 - a) < 8 and abs(b2 - b) < 12
+    assert np.allclose(ea.minimax_line(xi, 3.0 - 7.0 * xi), (3.0, -7.0), atol=1e-6)   # a line is found exactly
+
+
+def test_without_focus_optimization_f_is_never_moved_nor_saved(tmp_path, monkeypatch):
+    """Setups without a motorized focus (job['focus'] False): the operator focuses by hand, the run adjusts the
+    ETLs at that F, never moves F, and leaves the F cell of the channel settings file as it was."""
+    monkeypatch.setattr(ea, 'N_FRAMES', 1)
+    path = _file(tmp_path)
+    rig = SimRig()
+    rig.s['f'] = ea.sim_truth(1, 4.0, 'Left')[0] + 3.0   # focused by hand
+    moves = []
+    rig.move_f = lambda f: moves.append(f)
+    before = rig.snapshot()
+    res = ea.run_with_restore(rig, dict(lasers=['561 nm'], zooms=['4x'], filter='Empty', file=path, focus=False))
+    assert res['ok'], res['message']
+    assert not moves and 'F not moved' in res['message']
+    assert rig.s == dict(before, zoom='4x', laser='561 nm', arm='Left')
+    row = read_channel_settings(path, '561 nm', '4x')
+    assert row['f_abs'] is None                              # a new row: no F stored
+    for arm, k in (('Left', 'l'), ('Right', 'r')):
+        assert abs(row[f'etl_{k}_offset'] - ea.sim_truth(1, 4.0, arm)[1]) < 0.01
+    assert all(not c['focus_optimized'] and c['f_um'] == before['f'] for c in res['channels'])
+    # an existing row keeps its stored F
+    ea.write_channel_settings(path, '561 nm', '4x', {k: row[k] for k in row if k.startswith('etl_')}, 222.0)
+    res = ea.run_with_restore(rig, dict(lasers=['561 nm'], zooms=['4x'], filter='Empty', file=path, focus=False,
+                                        arms=['Left']))
+    assert res['ok'], res['message']
+    assert read_channel_settings(path, '561 nm', '4x')['f_abs'] == 222.0 and not moves
+
+
+def test_without_focus_optimization_no_beam_does_not_search_in_f(tmp_path):
+    rig = SimRig(beam=False)
+    moves = []
+    rig.move_f = lambda f: moves.append(f)
+    res = ea.run_with_restore(rig, dict(lasers=['488 nm'], zooms=['4x'], filter='Empty', file=_file(tmp_path),
+                                        focus=False))
+    assert res['no_beam'] and not moves and 'focus by hand' in res['message']

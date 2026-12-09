@@ -206,11 +206,23 @@ the median of 3 snaps with the processor chain bypassed, using the Beam Profile
 tool's fit (Gaussian per column bin, outlier rejection), so dust and scatter spots
 do not bias it.
 
-If any channel fails, the run stops and **nothing is saved**.  Otherwise the ETL
+Setups without a motorized detection focus: untick **Optimize the focus position
+(F)** in the start dialog.  F is then not moved, not optimized and not saved (an F
+already stored for the channel stays); focus on the beam by hand, with Live, before
+the start.
+
+If any channel fails, the run stops and **nothing is saved**.  The one exception:
+when every channel was adjusted and the only failure is a beam less uniform than the
+pass limit, the report window has a **Save these values anyway** button.  The values
+are still the best for that beam, and better than values set by eye; they are saved
+with a warning in the report.  Otherwise the ETL
 values, and the F found with the Left arm, are written to the current channel
 settings file (other rows unchanged); a Left/Right F difference above 20 µm is
-reported as a warning (light sheets not coplanar?).  In both cases Y, F, zoom,
-filter, shutter, laser, intensity, galvo and ETL settings are restored, and a report
+reported as a warning (light sheets not coplanar?).  In both cases Y, filter,
+intensity and galvo settings are restored.  After a failed or aborted run F, zoom,
+laser, shutter and ETL values are restored as well; after a successful run the
+microscope is left on the last adjusted channel with its new ETL values, the Left
+arm selected and F at the focus found for it, so the image is in focus.  A report
 shows, for the Left arm (left column) and the Right arm (right column), from top to
 bottom: the best focus, the ETL offset search, the largest FWHM at each step of the
 sweep solve, the settling of the best offset and the waist tracking error along the

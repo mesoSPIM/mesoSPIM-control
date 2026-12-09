@@ -59,6 +59,11 @@ class SetupDialog(QtWidgets.QDialog):
         row.addWidget(self.filter)
         row.addStretch()
         lay.addLayout(row)
+        self.focus = QtWidgets.QCheckBox('Optimize the focus position (F) - needs a motorized focus')
+        self.focus.setChecked(True)
+        self.focus.setToolTip('Off: F is not moved, not optimized and not saved; focus on the beam by hand before '
+                              'the start. For setups without a motorized detection focus.')
+        lay.addWidget(self.focus)
         buttons = QtWidgets.QDialogButtonBox()
         buttons.addButton('Start ETL adjustment', QtWidgets.QDialogButtonBox.AcceptRole)
         buttons.addButton('No, skip' if at_startup else 'Cancel', QtWidgets.QDialogButtonBox.RejectRole)
@@ -78,7 +83,7 @@ class SetupDialog(QtWidgets.QDialog):
     def job(self):
         return dict(lasers=[cb.text() for cb in self.lasers if cb.isChecked()],
                     zooms=[cb.text() for cb in self.zooms if cb.isChecked()],
-                    filter=self.filter.currentText(), arms=self.arms,
+                    filter=self.filter.currentText(), arms=self.arms, focus=self.focus.isChecked(),
                     file=os.path.join(self.package_directory, self.state['ETL_cfg_file']))
 
 
@@ -116,7 +121,9 @@ def report_figure(result):
     notes = ([result['message']] + result['warnings'] +
              [f"Pass: max/min FWHM <= {ea.UNIFORMITY_MAX}. Offset and amplitude: solved from the waist tracking error "
               f"with the sweep running (3 images per step), followed until the ETL holds still. They hold for the "
-              f"camera exposure time and line interval of this run. F stored: Left arm. Filter: {job['filter']}.",
+              f"camera exposure time and line interval of this run. "
+              + ('F stored: Left arm.' if job.get('focus', True) else 'F: not optimized, not moved, not saved '
+                 '(switched off).') + f" Filter: {job['filter']}.",
               "'Is the ETL still drifting?': a liquid lens creeps for minutes after its drive changed. Each point is "
               "one solve step; it shows where the waist would have to be shifted (along the beam) to be in the best "
               "place at that time, relative to the last step. A flat curve inside the grey band: the lens holds "
@@ -152,8 +159,11 @@ def report_figure(result):
         for c in mine:
             name = f"{c['zoom']} {c['laser']}"
             col = f"C{keys.index((c['zoom'], c['laser'])) % 10}"
-            f, w = np.array(c['focus_curve'], dtype=float).T
-            a1.plot(f - c['f_um'], w, color=col, label=name, **line)
+            if len(c['focus_curve']):
+                f, w = np.array(c['focus_curve'], dtype=float).T
+                a1.plot(f - c['f_um'], w, color=col, label=name, **line)
+            else:   # F optimization was off
+                a1.plot([], [], color=col, label=f'{name}: F not optimized (switched off)', **line)
             v, x = np.array(c['offset_curve'], dtype=float).T
             ao.plot(v, (x - c['fov_um'] / 2) / 1000, color=col, **line)
             ao.axvline(c.get('offset_static', c['offset']), color=col, **static)
@@ -219,7 +229,7 @@ def report_figure(result):
 class ReportWindow(QtWidgets.QDialog):
     def __init__(self, parent, result):
         super().__init__(parent)
-        self.repeat = False
+        self.repeat = self.apply = False
         self.setWindowTitle('ETL adjustment report')
         self.fig = report_figure(result)
         lay = QtWidgets.QVBoxLayout(self)
@@ -227,7 +237,15 @@ class ReportWindow(QtWidgets.QDialog):
         msg.setWordWrap(True)
         msg.setStyleSheet('' if result['ok'] else 'color: #b00000; font-weight: bold')
         lay.addWidget(msg)
-        if not result['ok']:
+        can_apply = bool(result.get('can_apply') and result['channels'])
+        if can_apply:
+            note = QtWidgets.QLabel(
+                'Nothing was saved yet. The beam is less uniform than the pass limit, but the ETL values found are '
+                'the best for this beam. "Save these values anyway" writes them (and the Left-arm F) to the channel '
+                'settings file and moves the microscope to the focus found.')
+            note.setWordWrap(True)
+            lay.addWidget(note)
+        elif not result['ok']:
             lay.addWidget(QtWidgets.QLabel('Nothing was saved. Fix the hardware (laser on? chamber in place and '
                                            'filled with scattering medium?) and press Repeat.'))
         scroll = QtWidgets.QScrollArea()
@@ -238,8 +256,8 @@ class ReportWindow(QtWidgets.QDialog):
         scroll.setWidget(canvas)
         lay.addWidget(scroll)
         row = QtWidgets.QHBoxLayout()
-        for text, slot in (('Save as PNG...', self.save), ('Repeat ETL adjustment', self._repeat),
-                           ('Close', self.accept)):
+        for text, slot in ((('Save these values anyway', self._apply),) if can_apply else ()) + (
+                ('Save as PNG...', self.save), ('Repeat ETL adjustment', self._repeat), ('Close', self.accept)):
             b = QtWidgets.QPushButton(text)
             b.clicked.connect(slot)
             row.addWidget(b)
@@ -248,6 +266,10 @@ class ReportWindow(QtWidgets.QDialog):
 
     def _repeat(self):
         self.repeat = True
+        self.accept()
+
+    def _apply(self):
+        self.apply = True
         self.accept()
 
     def save(self):
@@ -340,5 +362,8 @@ class EtlAutoadjust(QtCore.QObject):
             return
         report = ReportWindow(self.mw, result)
         report.exec_()
-        if report.repeat:
+        if report.apply:   # failed only on the uniformity: the operator saves the values anyway (Core thread)
+            if self._idle():
+                self._run(dict(job, apply=result['channels']))
+        elif report.repeat:
             self.start()

@@ -21,7 +21,8 @@ No grids: each search starts from the stored (or current) value and fits the phy
 A beam that is not uniform enough (max/min FWHM > UNIFORMITY_MAX) is recorded and the run goes on with
 the other arms, lasers and zooms, so the report shows all of them; the run then fails at the end. Any
 other failure (no beam, no focus, waist not centred, ...) aborts the run at once. Nothing is written
-after a failure. On success the ETL values and the Left-arm F positions are written to the channel
+after a failure; after a run that only failed on the uniformity the operator can save the values anyway
+(result['can_apply'], apply_results()): they are still the best for that beam, and better than values set by eye. On success the ETL values and the Left-arm F positions are written to the channel
 settings file.
 
 The beam measurement is analyse_beam() of the Beam Profile tool: Gaussian fits across the beam in
@@ -38,6 +39,7 @@ import logging
 import threading
 
 import numpy as np
+from scipy.optimize import linprog
 from scipy.ndimage import median_filter, uniform_filter1d
 
 from .beam_profile_gui_qt import analyse_beam, saturation
@@ -88,6 +90,11 @@ class Aborted(AutoadjustError):
 
 class NoBeam(AutoadjustError):
     pass
+
+
+class NotUniform(AutoadjustError):
+    """Every channel was adjusted, but a beam is less uniform than UNIFORMITY_MAX. Nothing is written, but the
+    values are the best found and the operator may save them anyway (apply_results())."""
 
 
 def magnification(zoom):
@@ -160,9 +167,12 @@ def tracking_error(r_mid, r_hi, r_lo, delta_v):
         D+ = FWHM^2(V + dV) - FWHM^2(V) = s^2 (2 e g dV + g^2 dV^2),   D- likewise with -dV,
         e / g = dV / 2 x (D+ - D-) / (D+ + D-).
     w0, s, g and anything else common to the three images (detection blur, a bump in the beam) cancel; D+ + D- is
-    the same everywhere, so its median is used. alpha, beta: line fit err_v = alpha + beta xi, xi = -1..1 across
-    the field of view (one pass of outlier rejection): alpha is the offset error, beta the amplitude error seen at
-    the image edge."""
+    the same everywhere, so its median is used. alpha, beta: the line err_v = alpha + beta xi, xi = -1..1 across
+    the field of view, that leaves the smallest LARGEST error (minimax_line()): alpha is the offset error, beta the
+    amplitude error seen at the image edge. A sweep that is not linear leaves a curved error whatever the offset
+    and amplitude; the sheet is judged by its thickest place (max/min FWHM), so that curve is centred between its
+    extremes, not on its mean. On the benchtop (488 nm, 5x, Left) the least-squares line left +105 um at one edge
+    and -42 um inside: 9.3 um FWHM at that edge against 7.4 um."""
     rs = (r_mid, r_hi, r_lo)
     if any(r is None for r in rs):
         return None
@@ -178,12 +188,29 @@ def tracking_error(r_mid, r_hi, r_lo, delta_v):
         return None
     err = delta_v / 2 * (dp - dm) / den
     xi = (x - fov / 2) / (fov / 2)
-    k = np.polyfit(xi, err, 1)
-    res = err - np.polyval(k, xi)
-    ok = np.abs(res) <= max(3 * 1.4826 * np.median(np.abs(res - np.median(res))), 1e-6)
-    if ok.sum() >= 8:
-        k = np.polyfit(xi[ok], err[ok], 1)
-    return dict(x_um=x, err_v=err, alpha=float(k[1]), beta=float(k[0]), d2=den / 2)   # d2 = (s g dV)^2
+    alpha, beta = minimax_line(xi, err)
+    return dict(x_um=x, err_v=err, alpha=alpha, beta=beta, d2=den / 2)   # d2 = (s g dV)^2
+
+
+def minimax_line(xi, err):
+    """(alpha, beta) of the line alpha + beta xi with the smallest largest distance to err(xi). The noise of the
+    single points must not decide it, so the line is fitted to a smooth curve through them: a polynomial of
+    degree <= 5 (one pass of outlier rejection), evaluated at the points."""
+    xi, err = np.asarray(xi, dtype=float), np.asarray(err, dtype=float)
+    deg = int(np.clip(len(xi) // 4, 1, 5))
+    res = err - np.polyval(np.polyfit(xi, err, deg), xi)
+    ok = np.abs(res) <= max(3 * 1.4826 * np.median(np.abs(res - np.median(res))), 1e-12)
+    if ok.sum() < 8:
+        ok[:] = True
+    smooth = np.polyval(np.polyfit(xi[ok], err[ok], int(np.clip(ok.sum() // 4, 1, 5))), xi)
+    # min t with |smooth - alpha - beta xi| <= t at every point
+    one = np.ones_like(xi)
+    sol = linprog([0, 0, 1], A_ub=np.vstack([np.c_[-one, -xi, -one], np.c_[one, xi, -one]]),
+                  b_ub=np.r_[-smooth, smooth], bounds=[(None, None)] * 3)
+    if not sol.success:   # never seen; the least-squares line then
+        beta, alpha = np.polyfit(xi[ok], err[ok], 1)
+        return float(alpha), float(beta)
+    return float(sol.x[0]), float(sol.x[1])
 
 
 class Calibrator:
@@ -194,6 +221,7 @@ class Calibrator:
         self.intensity = INTENSITY
         self.channels = []   # results so far, also kept when a later channel fails
         self.failures = []   # non-uniform channels: the run goes on, then fails at the end
+        self.focus_enabled = True   # job['focus']: False = F is neither optimized nor moved
 
     def say(self, text):
         logger.info(f'ETL autoadjust: {text}')
@@ -229,6 +257,20 @@ class Calibrator:
         """Before optimizing: the beam must be visible in the image, at the current F (where the operator may have
         focused it), the start F or CHECK_F_UM around it. Returns the F where it is seen. If not, NoBeam: the run
         hands control back to the GUI with the microscope as it is, so the operator can fix it and repeat."""
+        if not self.focus_enabled:   # F is not touched (no motorized focus): the beam must be visible as it is
+            self.say(f'{label}: looking for the beam (F is not moved)')
+            if measure(self.image(), px_um) is not None:
+                self.say(f'{label}: beam visible')
+                return self.rig.f()
+            raise NoBeam(f'{label}: no laser beam visible in the camera image. The focus (F) is not adjusted in '
+                         'this run.\n\n'
+                         'Control is back in the main window: Y unloaded, galvo parked, laser and filter set. '
+                         'Please check:\n\n'
+                         '  - Is the laser turned on?\n'
+                         '  - Are the laser shutters open?\n'
+                         '  - Is the immersion chamber in the correct position (the light sheet should be in its centre)?\n'
+                         '  - Is the detection focused on the beam? Use Live and focus by hand.\n\n'
+                         'When the beam is visible, press Repeat ETL optimization.')
         lo, hi = self.rig.f_limits()
         f_start = float(np.clip(f_start, lo, hi))
         fs = [self.rig.f(), f_start] + [f_start + s * d for d in CHECK_F_UM for s in (-1, 1)]
@@ -483,8 +525,10 @@ class Calibrator:
 
     # ---------------------------------------------------------------- run
     def run(self, job):
-        """job: lasers, zooms, filter, file (absolute path). Returns the list of channel results."""
+        """job: lasers, zooms, filter, file (absolute path), focus (False: F is neither optimized nor moved, for
+        setups without a motorized focus; default True). Returns the list of channel results."""
         rig, arms = self.rig, [a for a in ARMS if a in job.get('arms', ARMS)]
+        self.focus_enabled = bool(job.get('focus', True))
         self.say('moving Y to the unload position')
         rig.move_y(rig.y_unload())
         rig.set_filter(job['filter'])
@@ -512,13 +556,17 @@ class Calibrator:
                     # FWHM^2 everywhere), and focusing on the centred, narrow waist is more precise
                     lo, hi = rig.f_limits()
                     f_start = self.check_beam(label, px_um, float(np.clip(f_start, lo, hi)))   # Y unloaded, galvo parked, filter set, laser on
-                    try:
+                    if self.focus_enabled:
+                        try:
+                            off, off_curve, r0 = self.offset(arm, px_um, label, off_start)
+                        except NoBeam:   # not visible at the start F: find it by focusing first
+                            f_start, _ = self.focus(f_start, px_um, label)
+                            off, off_curve, r0 = self.offset(arm, px_um, label, off_start)
+                        f, f_curve = self.focus(f_start, px_um, label)
+                        f_found.setdefault(laser, f)
+                    else:   # the focus stays where the operator set it
                         off, off_curve, r0 = self.offset(arm, px_um, label, off_start)
-                    except NoBeam:   # not visible at the start F: find it by focusing first
-                        f_start, _ = self.focus(f_start, px_um, label)
-                        off, off_curve, r0 = self.offset(arm, px_um, label, off_start)
-                    f, f_curve = self.focus(f_start, px_um, label)
-                    f_found.setdefault(laser, f)
+                        f, f_curve = f_start, []
                     pts = np.array(off_curve, dtype=float)   # gain: a waist far outside the image is poorly located
                     near = pts[np.abs(pts[:, 1] - r0['fov_um'] / 2) <= r0['fov_um']]
                     pts = near if len(near) > 1 and np.ptp(near[:, 0]) > 0.02 else pts
@@ -527,7 +575,8 @@ class Calibrator:
                     r0 = self.measure_at(lambda v: rig.set_etl(arm, offset=v, amplitude=0.0), off, px_um) or r0   # focused
                     off, amp, r, info = self.refine(arm, off, px_um, label, um_per_v, r0)
                     track = info['track']
-                    ch = dict(zoom=zoom, laser=laser, arm=arm, f_um=f, offset=off, amplitude=amp,
+                    ch = dict(zoom=zoom, laser=laser, arm=arm, f_um=f, focus_optimized=self.focus_enabled,
+                              offset=off, amplitude=amp,
                               offset_static=off_static, amplitude_search=info['amplitude_start'], track=track,
                               refine_curve=sorted((q['offset'], q['amplitude'], q['max_fwhm_um']) for q in track),
                               amp_curve=sorted((q['amplitude'], q['max_fwhm_um']) for q in track),
@@ -548,7 +597,7 @@ class Calibrator:
                                              f'{amp} V.')
                         self.say(self.failures[-1])
         if self.failures:
-            raise AutoadjustError('\n'.join(self.failures))
+            raise NotUniform('\n'.join(self.failures))
         return channels
 
 
@@ -575,7 +624,8 @@ def drift_warnings(channels):
 
 def write_results(path, channels):
     """Write the ETL values and the Left-arm F (else the first arm's) of each (laser, zoom) to the file.
-    An arm that was not calibrated keeps its stored values."""
+    An arm that was not calibrated keeps its stored values; so does F when it was not optimized in this run
+    (channel['focus_optimized'] False)."""
     for zoom, laser in dict.fromkeys((c['zoom'], c['laser']) for c in channels):
         stored = read_channel_settings(path, laser, zoom) or {}
         params = {k: stored.get(k, 0.0) for k in ('etl_l_offset', 'etl_l_amplitude', 'etl_r_offset', 'etl_r_amplitude')}
@@ -583,21 +633,71 @@ def write_results(path, channels):
         for c in mine:
             s = 'l' if c['arm'] == 'Left' else 'r'
             params[f'etl_{s}_offset'], params[f'etl_{s}_amplitude'] = c['offset'], c['amplitude']
-        f = next((c['f_um'] for c in mine if c['arm'] == 'Left'), mine[0]['f_um'])
+        if all(c.get('focus_optimized', True) for c in mine):
+            f = next((c['f_um'] for c in mine if c['arm'] == 'Left'), mine[0]['f_um'])
+        else:
+            f = stored.get('f_abs')   # None: the F cell stays empty
         write_channel_settings(path, laser, zoom, params, f)
-        logger.info(f'ETL autoadjust: written {laser} - {zoom}: {params}, F {f:.1f} um -> {path}')
+        logger.info(f'ETL autoadjust: written {laser} - {zoom}: {params}, F '
+                    + ('not changed' if f is None else f'{f:.1f} um') + f' -> {path}')
+
+
+def final_channel(channels):
+    """The channel the microscope is left on after a successful run: the last (zoom, laser) adjusted, with its
+    Left arm (the arm whose F is written to the file), else the arm that was adjusted."""
+    if not channels:
+        return None
+    mine = [c for c in channels if (c['zoom'], c['laser']) == (channels[-1]['zoom'], channels[-1]['laser'])]
+    return next((c for c in mine if c['arm'] == 'Left'), mine[0])
+
+
+def go_to_final_channel(rig, last):
+    """Leave the microscope on this channel and arm; in focus, if F was optimized (else F is not moved).
+    Returns the line for the operator."""
+    focused = last.get('focus_optimized', True)
+    rig.go_to_channel(last['zoom'], last['laser'], last['arm'], last['f_um'] if focused else None)
+    return (f"The microscope is at {last['zoom']} / {last['laser']}, {last['arm']} arm, "
+            + (f"F {last['f_um']:.1f} um (the focus found)." if focused else 'F not moved (focus optimization was off).'))
+
+
+def apply_results(rig, job):
+    """Save the channels of a run that failed only on the beam uniformity (job['apply'], the operator's choice in
+    the report window), and leave the microscope in focus on the last of them, as after a successful run."""
+    channels = job.pop('apply')
+    result = dict(ok=False, message='', channels=channels, warnings=[], job=job, no_beam=False, can_apply=False)
+    try:
+        write_results(job['file'], channels)
+        result['ok'] = True
+        result['message'] = f'ETL values saved to {job["file"]} at the request of the operator.'
+        result['warnings'] = ([f"{c['zoom']} / {c['laser']} / {c['arm']}: beam not uniform, max/min FWHM "
+                               f"{c['uniformity']:.2f} > {UNIFORMITY_MAX}; saved anyway."
+                               for c in channels if c['uniformity'] > UNIFORMITY_MAX]
+                              + lr_warnings(channels) + drift_warnings(channels))
+        last = final_channel(channels)
+        if last and hasattr(rig, 'go_to_channel'):
+            result['message'] += '\n' + go_to_final_channel(rig, last)
+    except Exception as e:
+        logger.exception('ETL autoadjust: saving the values failed')
+        result['message'] = f'Saving the ETL values failed: {type(e).__name__}: {e}'
+    logger.info(f'ETL autoadjust: {result["message"]}')
+    return result
 
 
 def run_with_restore(rig, job, progress=None, abort=None):
-    """Run the calibration, write the file on success, and restore the microscope state - except when no beam
+    """Run the calibration, write the file on success, and restore the microscope state - except F, arm, zoom
+    and laser after a successful run: the microscope is then left in focus on the last adjusted channel, Left arm
+    selected (final_channel()), not at the F from before the run, which is out of focus - and except when no beam
     is visible: then result['no_beam'] is True and the microscope is left as it is (Y unloaded, galvo parked,
     laser on) for the operator to fix it in the GUI; job['saved'] = the state to restore after the repeat
     (or an abort). Returns dict(ok, message, channels, warnings, job, no_beam)."""
+    if job.get('apply'):
+        return apply_results(rig, job)
     cal = Calibrator(rig, progress, abort)
+    rig.focus_enabled = bool(job.get('focus', True))   # False: restore() does not move F either
     saved = job.get('saved') or rig.snapshot()   # a repeat after "no beam" restores the state from before the first run
     job['saved'] = saved
     rig.begin()
-    result = dict(ok=False, message='', channels=[], warnings=[], job=job, no_beam=False)
+    result = dict(ok=False, message='', channels=[], warnings=[], job=job, no_beam=False, can_apply=False)
     try:
         result['channels'] = cal.run(job)
         result['warnings'] = lr_warnings(result['channels']) + drift_warnings(result['channels'])
@@ -606,6 +706,9 @@ def run_with_restore(rig, job, progress=None, abort=None):
         result['message'] = f'ETL adjustment successful. Saved to {job["file"]}'
     except NoBeam as e:
         result['message'], result['no_beam'] = str(e), True
+    except NotUniform as e:   # all channels are there: the operator may save them anyway
+        result['message'], result['can_apply'] = str(e), True
+        result['warnings'] = lr_warnings(cal.channels) + drift_warnings(cal.channels)
     except AutoadjustError as e:
         result['message'] = str(e)
     except Exception as e:   # hardware errors: report, still restore
@@ -617,6 +720,10 @@ def run_with_restore(rig, job, progress=None, abort=None):
             if not result['no_beam']:   # no beam: leave it as it is for the operator (restored after the repeat)
                 cal.say('restoring the microscope state')
                 rig.restore(saved)
+                last = final_channel(result['channels']) if result['ok'] else None
+                if last and hasattr(rig, 'go_to_channel'):
+                    cal.say(f"{last['zoom']} / {last['laser']} / {last['arm']}: selecting the adjusted channel")
+                    result['message'] += '\n' + go_to_final_channel(rig, last)
         except Exception as e:
             logger.exception('ETL autoadjust: restoring the state failed')
             result['message'] += f'\nRestoring the microscope state failed: {e}. Check Y, F, zoom and filter.'
@@ -661,8 +768,18 @@ class CoreRig:
         self.core.sig_state_request.emit({k: s[k] for k in ('galvo_l_amplitude',) + self.ETL_KEYS})
         # reload the ETL values of the original channel from the file (new ones after a successful run)
         self.core.set_laser(s['laser'], wait_until_done=True, update_etl=True)
-        self._move('f', s['f'])
+        if getattr(self, 'focus_enabled', True):   # else F was never moved (no motorized focus)
+            self._move('f', s['f'])
         self._move('y', s['y'])
+
+    def go_to_channel(self, zoom, laser, arm, f):
+        """After a successful run: this channel with its new ETL values from the file, this arm, in focus."""
+        if self.state['zoom'] != zoom:
+            self.core.set_zoom(zoom, wait_until_done=True, update_etl=False)
+        self.core.set_shutterconfig(arm)
+        self.core.set_laser(laser, wait_until_done=True, update_etl=True)
+        if f is not None:   # None: F was not optimized, it stays
+            self._move('f', f)
 
     def y_unload(self):
         return float(self.cfg.stage_parameters['y_unload_position'])
