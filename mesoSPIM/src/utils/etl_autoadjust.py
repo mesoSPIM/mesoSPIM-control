@@ -533,6 +533,7 @@ class Calibrator:
                               amp_curve=sorted((q['amplitude'], q['max_fwhm_um']) for q in track),
                               settled=info['settled'], drift_um_per_min=info['drift_um_per_min'],
                               um_per_v=info['um_per_v'], nonlinearity_rms_um=info['nonlinearity_rms_um'],
+                              beam_length_um=info['beam_length_um'], tolerance_um=info['tolerance_um'],
                               intensity=self.intensity, focus_curve=f_curve, offset_curve=off_curve,
                               profile_x_um=r['x_um'], profile_fwhm_um=r['fwhm_um'],
                               profile_smooth_um=r['fwhm_smooth_um'], uniformity=r['uniformity'],
@@ -567,7 +568,8 @@ def lr_warnings(channels):
 def drift_warnings(channels):
     """Channels whose ETL had not settled when the run moved on."""
     return [f"{c['zoom']} / {c['laser']} / {c['arm']}: the ETL was still drifting after {SETTLE_MAX_S:.0f} s "
-            f"(waist {c['drift_um_per_min']:+.0f} um/min): let the microscope warm up with the ETLs at these "
+            + (f"(waist {c['drift_um_per_min']:+.0f} um/min)" if np.isfinite(c['drift_um_per_min']) else
+               '(too few steps in that time to measure the drift)') + ": let the microscope warm up with the ETLs at these "
             f"settings and repeat." for c in channels if not c.get('settled', True)]
 
 

@@ -103,6 +103,9 @@ class ProgressDialog(QtWidgets.QDialog):
         pass
 
 
+THICKER_10 = float(np.sqrt(1.1 ** 2 - 1))   # distance from the waist, in beam lengths L, where the sheet is 10 % thicker
+
+
 def report_figure(result):
     channels, job = result['channels'], result['job']
     lines = [f"{'Zoom':<12}{'Laser':<9}{'Arm':<7}{'F um':>9}{'Offset V':>10}{'Amp V':>8}"
@@ -113,18 +116,28 @@ def report_figure(result):
     notes = ([result['message']] + result['warnings'] +
              [f"Pass: max/min FWHM <= {ea.UNIFORMITY_MAX}. Offset and amplitude: solved from the waist tracking error "
               f"with the sweep running (3 images per step), followed until the ETL holds still. They hold for the "
-              f"camera exposure time and line interval of this run. F stored: Left arm. Filter: {job['filter']}."])
+              f"camera exposure time and line interval of this run. F stored: Left arm. Filter: {job['filter']}.",
+              "'Is the ETL still drifting?': a liquid lens creeps for minutes after its drive changed. Each point is "
+              "one solve step; it shows where the waist would have to be shifted (along the beam) to be in the best "
+              "place at that time, relative to the last step. A flat curve inside the grey band: the lens holds "
+              "still. A slope: it was still creeping when the run ended, and the sheet gets thicker later; repeat "
+              "the run with the microscope warmed up.",
+              "'Focus error left along the image': with the final settings, how far the beam waist is from the "
+              "camera line that is exposed at that moment, for each place along the beam. Zero everywhere would be "
+              "a perfect ASLM. Inside the grey band the sheet is less than 10 % thicker than at its waist. A tilted "
+              "line would mean a wrong amplitude and a shifted one a wrong offset (both are solved to zero); the "
+              "curved rest is the ETL not following the linear ramp, typically at the image edges."])
     notes = [w for note in notes for line in note.splitlines() for w in (textwrap.wrap(line, 90) or [''])]
     arms = [a for a in ea.ARMS if any(c['arm'] == a for c in channels)] or list(job.get('arms', ea.ARMS))
     n = len(arms)
     table_in = 0.16 * (len(lines) + len(notes) + 1) + 0.2      # monospace 8 pt lines, inches
     width = max(5.5 * n, 0.075 * max(len(s) for s in lines + notes) + 0.5)
     # constrained layout keeps titles, labels and the table from overlapping
-    fig = Figure(figsize=(width, 15.5 + table_in), layout='constrained')
+    fig = Figure(figsize=(width, 18.5 + table_in), layout='constrained')
     fig.suptitle(f"ETL adjustment {datetime.datetime.now():%Y-%m-%d %H:%M} - "
                  f"{'OK' if result['ok'] else 'FAILED'} - {os.path.basename(job['file'])}",
                  fontsize=13, fontweight='bold', color='black' if result['ok'] else '#b00000')
-    top, bottom = fig.subfigures(2, 1, height_ratios=[15, table_in])
+    top, bottom = fig.subfigures(2, 1, height_ratios=[18, table_in])
     cols = np.atleast_1d(top.subfigures(1, n))
     keys = list(dict.fromkeys((c['zoom'], c['laser']) for c in channels))   # same colour in both columns
     line = dict(lw=1.5, marker='o', ms=3.5, mew=0)
@@ -132,9 +145,9 @@ def report_figure(result):
     for sub, arm in zip(cols, arms):   # one column per arm: Left, Right
         mine = [c for c in channels if c['arm'] == arm]
         sub.suptitle(f'{arm} arm', fontsize=12, fontweight='bold')
-        # top to bottom: focus, ETL offset, sweep solve, ETL settling | tracking error, optimized beam
-        ax = sub.subplot_mosaic([['f', 'f'], ['o', 'o'], ['a', 'a'], ['ro', 'ra'], ['p', 'p']],
-                                height_ratios=[1, 1, 1, 1, 1.15])
+        # top to bottom: focus, ETL offset, sweep solve, ETL settling, focus error left, optimized beam
+        ax = sub.subplot_mosaic([['f'], ['o'], ['a'], ['ro'], ['ra'], ['p']],
+                                height_ratios=[1, 1, 1, 1, 1, 1.15])
         a1, ao, a2, aro, ara, a0 = (ax[k] for k in ('f', 'o', 'a', 'ro', 'ra', 'p'))
         for c in mine:
             name = f"{c['zoom']} {c['laser']}"
@@ -148,8 +161,19 @@ def report_figure(result):
             if tr:   # the sweep solve: every step is 3 images (offset, +dV, -dV), followed until the ETL holds still
                 t = [q['t'] for q in tr]
                 a2.plot(t, [q['max_fwhm_um'] for q in tr], color=col, **line)
-                aro.plot(t, [(q['ideal_offset'] - c['offset']) * c['um_per_v'] for q in tr], color=col, **line)
-                ara.plot(np.asarray(tr[-1]['x_um']) / 1000, tr[-1]['err_um'], color=col, **line)
+                drift = c.get('drift_um_per_min', np.nan)
+                aro.plot(t, [(q['ideal_offset'] - c['offset']) * c['um_per_v'] for q in tr], color=col, **line,
+                         label=f"{name}: " + ('settled' if c.get('settled') else 'NOT settled')
+                               + (f', drift at the end {drift:+.0f} um/min' if np.isfinite(drift) else ''))
+                err = np.asarray(tr[-1]['err_um'], dtype=float)
+                ara.plot(np.asarray(tr[-1]['x_um']) / 1000, err, color=col, **line,
+                         label=f"{name}: rms {np.sqrt(np.mean(err ** 2)):.0f} um, worst {np.max(np.abs(err)):.0f} um")
+                if c.get('tolerance_um'):      # grey bands: what is good enough
+                    aro.axhspan(-c['tolerance_um'], c['tolerance_um'], color='0.85', lw=0,
+                                label=None if aro.patches else 'grey: tolerance of the adjustment')
+                if c.get('beam_length_um'):    # FWHM^2 = w^2 (1 + (x / L)^2): 10 % thicker at 0.46 L from the waist
+                    ara.axhspan(-THICKER_10 * c['beam_length_um'], THICKER_10 * c['beam_length_um'], color='0.85', lw=0,
+                                label=None if ara.patches else 'grey: sheet < 10 % thicker than at the waist')
             x_mm = np.asarray(c['profile_x_um']) / 1000
             a0.plot(x_mm, c['profile_fwhm_um'], 'o', ms=2, mew=0, alpha=0.35, color=col)
             a0.plot(x_mm, c['profile_smooth_um'], '-', lw=2, color=col,
@@ -159,8 +183,10 @@ def report_figure(result):
         ao.set(title='ETL offset: waist to the image middle', xlabel='ETL offset (V)',
                ylabel='waist - middle (mm)')
         a2.set(title='Sweep solve: largest FWHM at each step', xlabel='time (s)', ylabel='largest FWHM (um)')
-        aro.set(title='ETL settling: best offset - final', xlabel='time (s)', ylabel='waist travel (um)')
-        ara.set(title='Waist tracking error (last step)', xlabel='image x (mm)', ylabel='waist - exposed line (um)')
+        aro.set(title='Is the ETL still drifting?',
+                xlabel='time (s)', ylabel='best waist position - final (um)')
+        ara.set(title='Focus error left along the image',
+                xlabel='image x (mm)', ylabel='waist - exposed camera line (um)')
         for axx in (aro, ara):
             axx.axhline(0, color='0.4', lw=0.8)
         a0.set(title='Optimized beam FWHM along its axis (ASLM)', xlabel='image x, left to right (mm)',
@@ -178,6 +204,11 @@ def report_figure(result):
                 ax.spines[side].set_visible(False)
         if mine:
             a1.legend(fontsize=7, frameon=False)
+            for axx in (aro, ara):
+                if axx.get_legend_handles_labels()[0]:
+                    lo, hi = axx.get_ylim()     # the legend goes above the data
+                    axx.set_ylim(lo, hi + 0.12 * (1 + len(axx.get_legend_handles_labels()[0]) // 2) * (hi - lo))
+                    axx.legend(fontsize=7, frameon=False, loc='upper center', ncol=2)
             a0.legend(fontsize=7, frameon=False, loc='upper center')
     t = bottom.subplots()
     t.axis('off')
