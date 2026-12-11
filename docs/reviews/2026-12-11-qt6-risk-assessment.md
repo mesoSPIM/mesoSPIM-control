@@ -6,10 +6,17 @@ This document assesses the risk of moving mesoSPIM-control from PyQt5 to PyQt6.
 It is meant to help decide whether to make the move, and what to check before
 trusting it on a microscope. It proposes no code change by itself.
 
-The reason to consider the move is the built-in browser. The Volume Viewer and
-the ASLM simulator are web pages shown in a browser window that Qt supplies.
-On Windows, PyQt5 supplies Chromium 83, which dates from 2020. PyQt6 supplies
-Chromium 140.
+The reason for the move is that Qt5 is no longer supported. Qt 5.15, the last
+Qt5 release, came out in 2020, and the Qt Company ended its standard support in
+May 2023. PyQt5 itself had its last release in July 2024. On Windows the
+situation is older still: the Qt libraries that `pip` installs with PyQt5 have
+stayed at Qt 5.15.2, from 2020, and receive no fixes. All new work on Qt, and
+on the packages built on it, goes into Qt6.
+
+The move also brings a benefit of its own, a much newer built-in browser. The
+Volume Viewer and the ASLM simulator are web pages shown in a browser window
+that Qt supplies. On Windows, PyQt5 supplies Chromium 83, which dates from
+2020. PyQt6 supplies Chromium 140.
 
 The assessment rests on a trial. The release candidate was converted to PyQt6
 and run in demo mode, next to the unchanged release candidate under PyQt5.
@@ -55,10 +62,13 @@ from the evidence in the third column.
 | A change in 70 files conflicts with work in progress on other branches | High if not planned | Low | The release candidate changes almost daily | Run the script as one commit on the day of the merge; run it again instead of resolving conflicts |
 | Going back is hard once the move is made | Low | Low | Separate conda environments; no data format changes | Keep the PyQt5 environment until the hardware session passes |
 
-There is also a risk in not moving. The Chromium 83 in PyQt5 for Windows is no
-longer updated, and the Volume Viewer already needs a file of stand-in browser
-features to run in it. Newer versions of the viewer's 3D engine may need more
-of them.
+Staying on Qt5 carries a risk of its own, and it grows with time. An
+unsupported Qt gets no fixes for new versions of Windows, of Python or of
+graphics drivers, and the packages mesoSPIM-control builds on (pyqtgraph,
+matplotlib, qdarkstyle) will at some point stop testing against it. The
+Chromium 83 in PyQt5 for Windows receives no security fixes, and the Volume
+Viewer already needs a file of stand-in browser features to run in it. Moving
+while both versions still work side by side is the calmer moment to do it.
 
 ## Basis of the assessment
 
