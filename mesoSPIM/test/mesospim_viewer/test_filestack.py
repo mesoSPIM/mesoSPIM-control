@@ -448,3 +448,22 @@ def test_a_run_taken_off_the_list_lets_go_of_its_files(library, tmp_path):
         assert not [path for path in filestack._held if tmp_path in path.parents]
     for file in tmp_path.glob("*.tiff"):
         file.unlink()  # PermissionError on Windows while it is still mapped
+
+
+def test_the_watched_folder_lists_only_what_was_acquired_since_mesospim_started(library, tmp_path):
+    """mesoSPIM's default list saves into tmp, which may hold data from long ago: the
+    viewer showed a stack from 2023 as soon as it opened (2026-12-15). Acquisitions from
+    before mesoSPIM started are not listed; opened by hand, they still open."""
+    from mesoSPIM.src.plugins.ImageWriters.TiffWriter import TiffWriter
+
+    acquire(tmp_path, "Old", TiffWriter, ".tiff")
+    long_ago = time.time() - 3 * 365 * 86400
+    for file in tmp_path.glob("Old*"):
+        os.utime(file, (long_ago, long_ago))
+    acquire(tmp_path, "New", TiffWriter, ".tiff")
+    library.listed_since = time.time() - 60
+    library.watch(tmp_path)
+    library.clock.tick()
+    library.poll()
+    assert library.names == ["New"]
+    assert library.open(tmp_path / "Old_Tile0_Ch488_Sh0.tiff") == ["Old"]

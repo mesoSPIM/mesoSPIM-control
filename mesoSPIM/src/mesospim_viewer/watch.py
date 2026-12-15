@@ -373,8 +373,14 @@ class Library:
         *,
         clock: Callable[[], float] = time.monotonic,
         look_budget_s: float | None = LOOK_BUDGET_S,
+        listed_since: float | None = None,
     ) -> None:
         self.viewer = viewer
+        # Acquisitions of the watched folder from before this time (a timestamp) are not
+        # listed: mesoSPIM gives the time it started, so that the folder its list saves
+        # into at start (``tmp``, of the default list) does not show old data that nobody
+        # asked for. Opening one by hand is not affected. None lists them all.
+        self.listed_since = listed_since
         self.clock = clock
         # How long one look at the disk may take before tiles in no hurry are left for
         # the next; None for no limit (a test that moves the clock itself).
@@ -509,7 +515,8 @@ class Library:
                          if dataset.in_run or id(dataset) in waiting for file in dataset.files}
         listed = [
             found for found in self.watched.list()
-            if not (being_written and being_written.intersection(
+            if (self.listed_since is None or found.started >= self.listed_since)
+            and not (being_written and being_written.intersection(
                 [found.path.resolve(), *(file.resolve() for file in found.files)]))
         ]
         here = set()

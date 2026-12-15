@@ -75,10 +75,14 @@ def make_window_class():
         # The page asks from one of the server's threads; Qt answers in its own.
         open_requested = Signal()
 
-        def __init__(self, folder: str | Path | None = None, parent=None, *, viewer: Viewer | None = None) -> None:
+        def __init__(
+            self, folder: str | Path | None = None, parent=None, *, viewer: Viewer | None = None,
+            listed_since: float | None = None,
+        ) -> None:
             super().__init__(parent)
             self._viewer = viewer or Viewer(ui="simple", gpu_memory_mb="auto", system_memory_mb="auto")
-            self.library = Library(self._viewer)
+            # listed_since: see Library; acquisitions of the folder from before it are not listed.
+            self.library = Library(self._viewer, listed_since=listed_since)
             self.setWindowTitle("Volume Viewer")
             self.setAcceptDrops(True)
 

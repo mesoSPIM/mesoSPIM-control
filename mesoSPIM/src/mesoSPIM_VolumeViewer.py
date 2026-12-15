@@ -21,6 +21,7 @@ missing all the same, the menu entry says how to get it instead of failing.
 """
 import logging
 import os
+import time
 from pathlib import Path
 
 from PyQt5 import QtCore, QtWidgets
@@ -28,6 +29,9 @@ from PyQt5 import QtCore, QtWidgets
 from .utils.acquisitions import TIME_INDEX, stack_origin_um
 
 logger = logging.getLogger(__name__)
+
+# When mesoSPIM started: this module is imported with its main window.
+STARTED = time.time()
 
 INSTALL_HINT = (
     "The Volume Viewer needs PyQtWebEngine, the web view for PyQt5. Install it into the\n"
@@ -119,7 +123,9 @@ def open_window(main_window):
         return None
     from mesoSPIM.src.mesospim_viewer import Viewer
     viewer = Viewer(ui='simple', **viewer_settings(getattr(main_window, 'cfg', None)))
-    window = window_class(acquisition_folder(main_window), viewer=viewer)
+    # Only what was acquired since mesoSPIM started is listed from the folder it saves
+    # into: the default list saves into tmp, which may hold data from long ago.
+    window = window_class(acquisition_folder(main_window), viewer=viewer, listed_since=STARTED)
     window.resize(1280, 820)
     window.show()
     main_window.volume_viewer_window = window
