@@ -11,6 +11,22 @@ import numpy as np
 
 API_VERSION = "0.0.1"
 
+# Endings of the data files the writers save, longest first ('.ome.tif' before '.tif').
+_DATA_SUFFIXES = ('.ome.tiff', '.ome.tif', '.tiff', '.tif', '.btf', '.raw', '.h5')
+
+
+def mip_path(uri, tag: str = '') -> str:
+    """The maximum projection saved beside a data file: 'MAX_' + its name without its own
+    ending + ``tag`` + '.tif'. 'F:/run/Brain_Tile0.tif' -> 'F:/run/MAX_Brain_Tile0.tif', not
+    'MAX_Brain_Tile0.tif.tif'; 'run.h5' with tag '_s0-t0' -> 'MAX_run_s0-t0.tif'."""
+    path = Path(uri)
+    name = path.name
+    for suffix in _DATA_SUFFIXES:
+        if name.lower().endswith(suffix):
+            name = name[:-len(suffix)]
+            break
+    return path.with_name(f'MAX_{name}{tag}.tif').as_posix()
+
 '''This is currently not used'''
 @dataclass(frozen=True)
 class WriterCapabilities:
@@ -177,8 +193,7 @@ class ImageWriter(Protocol):
         self.metadata_file_describes_this_path = self.req.uri
 
         # Placeholder prior to adding data processing plugins
-        path = Path(self.req.uri)
-        self.MIP_path = path.with_name('MAX_' + path.name + '.tif').as_posix()
+        self.MIP_path = mip_path(self.req.uri)
 
     def __getattribute__(self, name):
         attr = object.__getattribute__(self, name)

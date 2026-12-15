@@ -56,3 +56,27 @@ def test_demo_config_has_no_single_core_writer_settings():
     cfg = load_config_from_file(CONFIG_DIR / 'demo_config.py')
     assert retired_writer_warnings(cfg) == []
     assert retired_writer_warnings(load_config_from_file(CONFIG_DIR / 'examples' / 'demo_config_legacy.py')) == []
+
+
+# -- the maximum projection's file name (2026-12-15: 'MAX_x.tif.tif' beside a TIFF run) --------
+
+def test_mip_path_drops_the_data_files_own_ending():
+    from mesoSPIM.src.plugins.ImageWriterApi import mip_path
+    assert mip_path('F:/TEST/test_tiff_Tile0_Ch488.tif') == 'F:/TEST/MAX_test_tiff_Tile0_Ch488.tif'
+    assert mip_path('F:/TEST/Brain.tiff') == 'F:/TEST/MAX_Brain.tif'
+    assert mip_path('F:/TEST/Brain.ome.tif') == 'F:/TEST/MAX_Brain.tif'
+    assert mip_path('F:/TEST/Brain.raw') == 'F:/TEST/MAX_Brain.tif'
+    assert mip_path('F:/TEST/Brain.h5', '_s3-t0') == 'F:/TEST/MAX_Brain_s3-t0.tif'
+    assert mip_path('F:/TEST/no_ending') == 'F:/TEST/MAX_no_ending.tif'
+
+
+@pytest.mark.parametrize('module, uri, expected', [
+    ('TiffWriter', 'F:/TEST/run_Tile0_Ch488.tif', 'F:/TEST/MAX_run_Tile0_Ch488.tif'),
+    ('BigTiffWriter', 'F:/TEST/run_Tile0_Ch488.btf', 'F:/TEST/MAX_run_Tile0_Ch488.tif'),
+])
+def test_tiff_writers_name_one_tif_ending_for_the_projection(module, uri, expected):
+    import importlib
+    writer = importlib.import_module(f'mesoSPIM.src.plugins.ImageWriters.{module}').TiffWriter()
+    writer.req = SimpleNamespace(uri=uri)
+    writer.metadata_file_info  # a property: reading it sets the paths
+    assert writer.MIP_path == expected

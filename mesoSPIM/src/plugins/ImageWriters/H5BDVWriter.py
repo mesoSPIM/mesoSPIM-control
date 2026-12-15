@@ -6,7 +6,7 @@ logger = logging.getLogger(__name__)
 import numpy as np
 from typing import Any, Dict, Iterable, Optional, Protocol, runtime_checkable, Tuple, List, Union
 from mesoSPIM.src.plugins.ImageWriterApi import ImageWriter, WriterCapabilities, WriteRequest, API_VERSION, FileNaming, \
-    WriteImage, FinalizeImage
+    WriteImage, FinalizeImage, mip_path
 
 # Install npy2bdv via pip if needed
 from mesoSPIM.src.plugins.utils import install_and_import
@@ -196,5 +196,4 @@ class H5BDVWriter(ImageWriter):
         self.metadata_file_describes_this_path = Path(self.current_acquire_file_path).as_posix()
 
         # Placeholder prior to adding data processing plugins
-        path = Path(self.req.uri + f'_{self.h5_group_name}')
-        self.MIP_path = path.with_name('MAX_' + path.name + '.tif').as_posix()
+        self.MIP_path = mip_path(self.req.uri, f'_{self.h5_group_name}')
