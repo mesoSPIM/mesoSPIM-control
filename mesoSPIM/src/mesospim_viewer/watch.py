@@ -197,6 +197,12 @@ class Acquisitions:
             self._runs = (changed, [
                 Acquisition(path=run.path, started=run.started, files=run.members)
                 for run in filestack.runs_in(self.root)
+                # An HDF5 file without its BigDataViewer .xml is still being written: the
+                # writer adds the .xml, which says which stack is which tile and channel,
+                # after the last stack. Read before that, every stack was a channel of its
+                # own, all in one place (2026-12-15). It is listed once the .xml is there;
+                # opened by hand, it opens.
+                if run.path.suffix.lower() != ".h5" or run.path.with_suffix(".xml").is_file()
             ])
         return self._runs[1]
 

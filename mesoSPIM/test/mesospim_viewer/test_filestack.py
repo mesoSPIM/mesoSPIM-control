@@ -467,3 +467,21 @@ def test_the_watched_folder_lists_only_what_was_acquired_since_mesospim_started(
     library.poll()
     assert library.names == ["New"]
     assert library.open(tmp_path / "Old_Tile0_Ch488_Sh0.tiff") == ["Old"]
+
+
+def test_an_hdf5_file_without_its_xml_is_not_listed_from_the_folder(h5_run, library, tmp_path):
+    """mesoSPIM writes the .xml beside an HDF5 file after its last stack: until then the
+    file is being written, and nothing says which stack is which tile and channel."""
+    import shutil
+
+    shutil.copy(h5_run / "Brain.h5", tmp_path / "Brain.h5")
+    library.watch(tmp_path)
+    library.clock.tick()
+    library.poll()
+    assert library.names == [], "still being written"
+    shutil.copy(h5_run / "Brain.xml", tmp_path / "Brain.xml")
+    library.clock.tick()
+    library.poll()
+    assert library.names == ["Brain"]
+    entry = offered(library.viewer)["Brain"]
+    assert entry["channels"] == ["488", "561"] and entry["tiles"] == 2

@@ -87,6 +87,9 @@ class Stack:
     # table: (name, (x low, x high, y low, y high, z low, z high)) in micrometres. The panel
     # draws its map of the tiles from this, the ones still to come included.
     places: tuple[tuple[str, tuple[float, float, float, float, float, float]], ...] = ()
+    # Described to a viewer opened while the stack was being acquired: its first planes
+    # were not seen (see PreviewStack.add).
+    joined: bool = False
 
     @property
     def channel_index(self) -> int:
@@ -131,6 +134,10 @@ class PreviewStack:
         Frames may skip planes -- the microscope passes on every other one, or
         fewer when it is busy -- so a plane of the preview that no frame fell on
         is filled with the next one that arrives: the preview never has a hole.
+
+        Except for a stack the viewer joined while it was acquired (``Stack.joined``):
+        the planes before its first frame were not seen, and they stay empty instead of
+        all showing that one frame.
         """
         import numpy as np
 
@@ -150,6 +157,8 @@ class PreviewStack:
                 # is not written again under the viewer's eyes.
                 return []
             first = self.top + 1
+            if self.top < 0 and self.stack.joined:
+                first = at
             self.data[first : at + 1] = thinned
             self.top = at
             if self.window is None:

@@ -19,6 +19,7 @@ viewer: a frame is handed over as a thinned-out copy and the rest happens in the
 viewer's own threads. PyQtWebEngine is installed with mesoSPIM-control; if it is
 missing all the same, the menu entry says how to get it instead of failing.
 """
+import dataclasses
 import logging
 import os
 import time
@@ -503,6 +504,12 @@ class Feed(QtCore.QObject):
         self.core = main_window.core
         self.pending = None  # (acq, acq_list) of a stack that was announced; described at its first frame
         self.running = False
+        # The stack being acquired, (acq, acq_list), and the window it was described to. A
+        # window opened while it is acquired (closed and opened again) is told about it at
+        # the next frame: otherwise that window did not know a run was going, and listed
+        # the run's files from disk while they were still being written (2026-12-15).
+        self.current = None
+        self.told = None
         self.core.sig_prepare_image_series.connect(self.on_prepare, type=QtCore.Qt.QueuedConnection)
         self.core.camera_worker.sig_camera_frame.connect(self.on_frame, type=QtCore.Qt.QueuedConnection)
         self.core.sig_end_image_series.connect(self.on_end, type=QtCore.Qt.QueuedConnection)
@@ -518,6 +525,7 @@ class Feed(QtCore.QObject):
     def on_prepare(self, acq, acq_list) -> None:
         self.pending = (acq, acq_list)
         self.running = False
+        self.current = None
 
     def on_frame(self) -> None:
         if self.pending is None and not self.running:
@@ -528,14 +536,22 @@ class Feed(QtCore.QObject):
             return
         try:
             frame = frames[0]
+            # A window that was not open at the first frame joins the stack late.
+            joined = self.pending is None
             if self.pending is not None:
                 # Described now, at the first frame: by then the writer has opened its
                 # file, and the frame says what size the stack is saved in.
-                acq, acq_list = self.pending
-                self.pending = None
-                window.watch(acq['folder'])
-                window.begin_stack(describe_stack(self.core, acq, acq_list, frame.shape))
+                self.current, self.pending = self.pending, None
+                self.told = None
                 self.running = True
+            if self.current is not None and self.told is not window:
+                acq, acq_list = self.current
+                stack = describe_stack(self.core, acq, acq_list, frame.shape)
+                if joined:
+                    stack = dataclasses.replace(stack, joined=True)
+                window.watch(acq['folder'])
+                window.begin_stack(stack)
+                self.told = window
             # The camera counts on while the frame waits to be shown, so the plane is
             # the newest one the camera has, give or take a frame: near enough for a
             # preview, and the tile on disk takes its place once it is whole.
@@ -549,11 +565,12 @@ class Feed(QtCore.QObject):
 
     def on_end(self, acq, acq_list) -> None:
         self.pending = None
+        told, self.current, self.told = self.told, None, None
         if not self.running:
             return
         self.running = False
         window = self.window()
-        if window is not None:
+        if window is not None and window is told:
             window.end_stack()
 
     def on_time_point(self, time_point: int) -> None:
@@ -562,6 +579,7 @@ class Feed(QtCore.QObject):
     def on_finished(self) -> None:
         self.pending = None
         self.running = False
+        self.current = self.told = None
         window = self.window()
         if window is None:
             return

@@ -233,3 +233,16 @@ def test_only_the_stacks_own_chunks_are_files_of_the_preview():
                  "0/0/1/x/0/0", "", "zarr.json", "0/zarr.json", ".zmetadata"):
         assert preview.read(path) is None, path
     assert preview.read(preview.chunk_file(9)) is not None
+
+
+def test_a_preview_begun_late_leaves_the_planes_it_did_not_see_empty():
+    """A viewer opened while a stack was acquired gets its first frame far into the stack.
+    The planes before it are not all that one frame: they stay empty. In a stack it saw
+    begin, a first frame after the start still fills the planes before it."""
+    from dataclasses import replace
+
+    late = PreviewStack(replace(a_stack(planes=20, frame=(8, 8)), joined=True))
+    assert late.add(12, np.full((8, 8), 7, np.uint16)) == ["0/0/0/12/0/0"]
+    assert late.data[:12].max() == 0 and late.data[12].min() == 7
+    early = PreviewStack(a_stack(planes=20, frame=(8, 8)))  # not joined
+    assert early.add(2, np.full((8, 8), 5, np.uint16)) == ["0/0/0/0/0/0", "0/0/0/1/0/0", "0/0/0/2/0/0"]

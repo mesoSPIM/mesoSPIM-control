@@ -590,3 +590,49 @@ def test_at_run_the_viewer_opens_by_itself_not_at_all_or_after_asking(monkeypatc
     main_window = SimpleNamespace(cfg=SimpleNamespace(ui_options=options))
     offer_window(main_window)
     assert (calls["open"], calls["ask"]) == (opened, asked)
+
+
+# -- a window opened while a stack is acquired --------------------------------------------------
+
+
+class Watching(Window):
+    """A window that also notes the stacks and frames it is given."""
+
+    def watch(self, folder) -> None:
+        self.told.append(f"watch {folder}")
+
+    def begin_stack(self, stack) -> None:
+        self.told.append(f"begin {stack.name}")
+
+    def add_plane(self, index, frame) -> None:
+        self.told.append(f"plane {index}")
+
+
+def test_a_window_opened_again_while_a_stack_is_acquired_is_told_about_that_stack(monkeypatch):
+    """The window was closed and opened again during a run: the new one did not know a
+    run was going, and listed the HDF5 file being written as a finished acquisition,
+    every stack a channel of its own in one place (2026-12-15)."""
+    from mesoSPIM.src import mesoSPIM_VolumeViewer as module
+
+    monkeypatch.setattr(module, "describe_stack",
+                        lambda core, acq, acq_list, shape: SimpleNamespace(name=acq["filename"], joined=False))
+    monkeypatch.setattr(module.dataclasses, "replace", lambda stack, joined: SimpleNamespace(name=stack.name + " (joined)"))
+    first, second = Watching(), Watching()
+    feed = SimpleNamespace(
+        main_window=SimpleNamespace(volume_viewer_window=first),
+        core=SimpleNamespace(frame_queue_display=[SimpleNamespace(shape=(8, 8))],
+                             camera_worker=SimpleNamespace(cur_image=1)),
+        pending=None, running=False, current=None, told=None, time_point=None,
+    )
+    feed.window = lambda: Feed.window(feed)
+    Feed.on_prepare(feed, {"folder": "F:/TEST", "filename": "test.h5"}, "its list")
+    Feed.on_frame(feed)
+    assert first.told == ["watch F:/TEST", "begin test.h5", "plane 0"]
+    first.visible = False  # closed...
+    feed.main_window.volume_viewer_window = second  # ...and opened again
+    feed.core.camera_worker.cur_image = 500
+    Feed.on_frame(feed)
+    Feed.on_frame(feed)
+    assert second.told == ["watch F:/TEST", "begin test.h5 (joined)", "plane 499", "plane 499"], "told once, then fed"
+    Feed.on_end(feed, None, None)
+    assert second.told[-1] == "end_stack" and first.told[-1] == "plane 0"
