@@ -357,3 +357,51 @@ def test_a_live_run_saved_as_tiff_is_opened_from_its_files_when_it_is_over(libra
     entry = offered(library.viewer)["Liver"]
     assert entry["tiles"] == 2 and entry["channels"] == ["488", "561"] and not entry["live"]
     assert all(name.startswith("store-") for name in sources(library.viewer, "Liver"))
+
+
+def test_a_live_tiff_run_stays_one_entry_when_its_first_file_is_listed_before_it_begins(library, tmp_path):
+    """The TIFF writer creates a stack's file before the camera's first frame, and the
+    folder can be looked at in between: the file is then listed as a run from disk under
+    the run's name. The run that begins a moment later is still that one entry, not
+    'Liver (2)' -- and its later stacks join it, rather than starting an entry of their
+    own and leaving the first stack behind in a hidden one (2026-12-15, a 2 x 2 tile,
+    2 channel TIFF run on the benchtop)."""
+    from mesoSPIM.src.plugins.ImageWriters.TiffWriter import TiffWriter
+
+    library.watch(tmp_path)
+    table = rows_of(tmp_path, "Liver", ".tiff", TiffWriter.name())
+    writer = TiffWriter()
+    for number, acq in enumerate(table):
+        tile, laser = divmod(number, len(LASERS))
+        file = Path(acq["folder"]) / acq["filename"]
+        writer.open(WriteRequest(
+            uri=str(file), shape=(PLANES, COLUMNS, ROWS), dtype="uint16", axes="ZYX", x_res=PIXEL_UM, y_res=PIXEL_UM,
+            z_res=STEP_UM, num_tiles=2, num_channels=2, num_rotations=1, num_shutters=1, acq=acq, acq_list=table, origin_um=stack_origin_um(acq, NO_FLIP),
+            writer_config_file_values={},
+        ))
+        library.clock.tick()
+        library.poll()  # the file is there, the stack not begun yet
+        library.begin_stack(Stack(
+            acquisition="Liver", channel=LASERS[laser][:3], channels=("488", "561"), planes=PLANES,
+            frame=(ROWS, COLUMNS), voxel_um=(STEP_UM, PIXEL_UM, PIXEL_UM),
+            origin_um=(10.0, acq["y_pos"], acq["x_pos"]), tile=f"Tile {tile + 1}", tiles=2, file=file,
+        ))
+        for z in range(PLANES):
+            plane = frame(tile, laser, z)
+            writer.write_frame(WriteImage(image=plane, current_image_counter=z, tile_number=tile, laser=laser,
+                                          shutter=0, rot=0, x_res=PER_UM, y_res=PER_UM, z_res=STEP_UM,
+                                          acq=acq, acq_list=table))
+            library.add_plane(z, plane)
+        library.clock.tick()
+        library.poll()
+        assert library.names == ["Liver"], f"one entry for the run, after stack {number + 1}: {library.names}"
+        live = library.dataset("Liver")
+        assert live.in_run and len(live.previews) == number + 1, "every stack so far is in the run's entry"
+        writer.finalize(FinalizeImage(acq=acq, acq_list=table))
+        write_meta(file, acq)
+        library.end_stack()
+    library.end_run()
+    library.clock.tick()
+    library.poll()
+    assert library.names == ["Liver"] and library.shown == ["Liver"]
+    assert library.dataset("Liver").path == (tmp_path / "Liver.tiff.run").resolve()

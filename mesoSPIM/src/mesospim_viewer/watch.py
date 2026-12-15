@@ -319,6 +319,10 @@ class Dataset:
     running: Stack | None = None  # the stack the microscope is acquiring into it now
     in_run: bool = False  # the microscope is running it: between its stacks too
     over: bool = False  # the microscope said its run is finished
+    # For a run not saved in a form the viewer reads (path None): the name the microscope
+    # gave it (Stack.acquisition). Its stacks find it by this, not by ``name``, which may
+    # have been numbered ('Liver (2)') to keep it apart from an entry of the same name.
+    run: str = ""
     # Read once for the panel while it is not shown: its positions' names and its channels.
     listed_positions: list[str] | None = None
     listed_channels: list[str] | None = None
@@ -1003,12 +1007,15 @@ class Library:
             dataset = self._at(folder) if folder is not None else None
             saved_as = stack.file.expanduser().resolve() if stack.file is not None else None
             if dataset is None and folder is None:
-                dataset = next(
-                    (d for d in self.datasets if d.path is None and d.name == stack.acquisition), None
-                )
+                # The run going on first, then an earlier run of the same name.
+                runs = [d for d in self.datasets if d.path is None and d.run == stack.acquisition]
+                dataset = next((d for d in runs if d.in_run), runs[0] if runs else None)
             if dataset is None:
+                if saved_as is not None:
+                    self._forget_listed_file(saved_as)
                 name = plain_name(folder) if folder is not None else stack.acquisition
-                dataset = self._new(name, folder, started=self._start_time())
+                dataset = self._new(name, folder, started=self._start_time(),
+                                    run=stack.acquisition if folder is None else "")
             self.end_stack()
             if not dataset.in_run:
                 # A run begins: it is what a live view shows, even one the operator
@@ -1060,6 +1067,24 @@ class Library:
                 held.name = self.viewer.add_preview(dataset.name, preview, preview.channel())
             self._plane_at = -1e9
             self._offer()
+
+    def _forget_listed_file(self, saved_as: Path) -> None:
+        """A run begins whose stack is saved into ``saved_as``. The TIFF writer creates that
+        file before the camera's first frame, and a look at the folder in between lists it
+        as a run from disk, under the run's own name. That entry is the run beginning, not
+        another one: it goes, so that the run is not listed beside it as 'name (2)'. (It is
+        listed again from its files when the run is over.) One the operator opened, or one
+        on screen from earlier frames, stays."""
+        for other in list(self.datasets):
+            if other.path is None or other.opened or other.in_run or other.previews:
+                continue
+            if not filestack.is_run(other.path):
+                continue
+            if other.path != saved_as and saved_as not in {
+                    member.resolve() for member in filestack.members_of(other.path)}:
+                continue
+            self._take_off(other)
+            self.datasets.remove(other)
 
     def add_plane(self, index: int, frame) -> None:
         """A frame of the stack being acquired: its plane number and its pixels as written."""
