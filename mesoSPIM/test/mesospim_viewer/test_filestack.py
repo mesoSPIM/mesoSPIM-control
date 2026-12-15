@@ -405,3 +405,23 @@ def test_a_live_tiff_run_stays_one_entry_when_its_first_file_is_listed_before_it
     library.poll()
     assert library.names == ["Liver"] and library.shown == ["Liver"]
     assert library.dataset("Liver").path == (tmp_path / "Liver.tiff.run").resolve()
+
+
+def test_an_ended_entry_that_still_names_a_file_does_not_keep_the_run_off_the_list(library, tiff_run):
+    """The files of a run are kept off the list only while it is being acquired, or waits
+    to be opened from them. An entry that ended still naming one of them -- the first
+    stack of a run that was split in two (2026-12-15) -- kept the whole finished run off
+    the list, and took away the entry opened from its files at the next look."""
+    from mesoSPIM.src.mesospim_viewer.watch import Dataset
+
+    library.watch(tiff_run)
+    library.clock.tick()
+    library.poll()
+    assert "Brain" in library.names
+    library.datasets.append(Dataset(
+        name="Brain (2)", path=None, over=True,
+        files={(tiff_run / "Brain_Tile0_Ch488_Sh0.tiff").resolve()},
+    ))
+    library.clock.tick()
+    library.poll()
+    assert "Brain" in library.names, "the finished run stays listed from its files"

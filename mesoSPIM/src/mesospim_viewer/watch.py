@@ -501,8 +501,12 @@ class Library:
             return
         # The files of a run the microscope is acquiring are not listed while it runs: a
         # TIFF or HDF5 file cannot be read while it is written, and the run is on screen
-        # from the camera's frames. It is opened from its files when it is over.
-        being_written = {file for dataset in self.datasets for file in dataset.files}
+        # from the camera's frames. It is opened from its files when it is over. Only a run
+        # that goes on, or waits to be opened from its files, counts: an entry that ended
+        # still naming a file must not keep the whole finished run off the list.
+        waiting = {id(dataset) for _, dataset in self._to_open_from_files}
+        being_written = {file for dataset in self.datasets
+                         if dataset.in_run or id(dataset) in waiting for file in dataset.files}
         listed = [
             found for found in self.watched.list()
             if not (being_written and being_written.intersection(
