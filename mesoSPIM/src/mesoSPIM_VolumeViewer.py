@@ -54,14 +54,30 @@ def prepare_qt() -> None:
 
 
 def acquisition_folder(main_window) -> str | None:
-    """The folder the acquisition list saves into, or None if there is no list yet."""
+    """The folder the acquisition list saves into, or None if there is no list yet.
+
+    The one-row list mesoSPIM starts with is no list yet: its row saves into ``tmp`` as
+    ``one.tif`` only because a row needs some folder, and the viewer opened on whatever
+    old data that folder held. A run of it is still followed (Feed watches the folder of
+    each stack it acquires).
+    """
     try:
         acq_list = main_window.state['acq_list']
-        if len(acq_list) > 0 and acq_list[0]['folder']:
+        if len(acq_list) > 0 and acq_list[0]['folder'] and not _placeholder(acq_list):
             return acq_list[0]['folder']
     except Exception:
         pass
     return None
+
+
+def _placeholder(acq_list) -> bool:
+    """Whether the list is the one mesoSPIM starts with: a single row saving where the
+    default row does (utils.acquisitions.Acquisition)."""
+    if len(acq_list) != 1:
+        return False
+    from .utils.acquisitions import Acquisition
+    default = Acquisition()
+    return all(acq_list[0][key] == default[key] for key in ('folder', 'filename'))
 
 
 def _window_class(main_window):
@@ -113,7 +129,9 @@ def open_window(main_window):
     """Open the Volume Viewer, or bring the one already open to the front."""
     window = getattr(main_window, 'volume_viewer_window', None)
     if window is not None and window.isVisible():
-        window.watch(acquisition_folder(main_window))  # the list may save somewhere else by now
+        folder = acquisition_folder(main_window)
+        if folder is not None:  # the list may save somewhere else by now
+            window.watch(folder)
         window.raise_()
         window.activateWindow()
         return window

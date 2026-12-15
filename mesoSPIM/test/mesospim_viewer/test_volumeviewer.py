@@ -280,6 +280,22 @@ def test_the_watched_folder_is_the_one_the_acquisition_list_saves_into():
     assert acquisition_folder(SimpleNamespace(state={"acq_list": AcquisitionList([a_row("x") | {"folder": ""}])})) is None
 
 
+def test_the_list_mesospim_starts_with_names_no_folder_to_watch():
+    """Its row saves into tmp as one.tif only because a row needs a folder: the viewer
+    opened on a stack from 2023 that tmp held (2026-12-15). Once the operator changes the
+    row, or loads a list, its folder is watched."""
+    from mesoSPIM.src.utils.acquisitions import AcquisitionList as RealList
+
+    started = RealList()
+    assert len(started) == 1 and started[0]["folder"] == "tmp"
+    assert acquisition_folder(SimpleNamespace(state={"acq_list": started})) is None
+    started[0]["folder"] = "F:/TEST"
+    assert acquisition_folder(SimpleNamespace(state={"acq_list": started})) == "F:/TEST"
+    started[0]["folder"] = "tmp"
+    started[0]["filename"] = "brain.tif"
+    assert acquisition_folder(SimpleNamespace(state={"acq_list": started})) == "tmp"
+
+
 # -- the end of a stack, of a time point, of a run ---------------------------------------------
 
 
