@@ -66,6 +66,7 @@ ui_options = {'dark_mode' : True, # Dark mode: Renders the UI dark if enabled
               'window_pos': (0, 0), # position of the main window on the screen, top left corner.
               'usb_webcam_ID': 0, # open USB web-camera (if available): None,  0 (first cam), 1 (second cam), ...
               'flip_auto_LR_illumination': False, # flip the polarity of the "Auto L/R illumination" button in Acquisition Manager
+              'volume_viewer_autostart': True, # open the Volume Viewer when Run is pressed; False: never; leave out to be asked
                }
 
 logging_level = 'DEBUG' # 'DEBUG' for ultra-detailed, 'INFO' for general logging level
