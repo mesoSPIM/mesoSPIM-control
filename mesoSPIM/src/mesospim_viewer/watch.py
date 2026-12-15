@@ -110,6 +110,10 @@ PLANES_PER_S = 4.0
 # Previews of finished stacks stay in memory up to this much; the oldest go first.
 PREVIEW_BYTES = 1 << 30
 
+# The entry at the top of the list that draws the acquisition table: the tiles planned,
+# before any of them is acquired (Library.plan). It holds no image data.
+TABLE = "Acquisition table"
+
 # The time index mesoSPIM writes into file names while running a time lapse:
 # 'Sample.ome.zarr' becomes 'Sample.ome_Time003.zarr'.
 _TIME_MARK = re.compile(r"(?:\.ome)?(_Time\d+)$")
@@ -398,6 +402,9 @@ class Library:
         self._to_open_from_files: list[tuple[float, Dataset]] = []
         self._plane_at = -1e9
         self._offered: list[dict] | None = None
+        # The acquisition table, as the microscope last said (plan): its tiles' places,
+        # the tiles of the rows selected in it, and its channels.
+        self._plan: tuple = ((), (), ())
         self._closed = False
         self._resolved: dict[Path, Path] = {}
         # Acquisitions of the watched folder the operator took off the list: not listed again.
@@ -470,7 +477,8 @@ class Library:
         return next((d for d in self.datasets if d.path is not None and d.path == path), None)
 
     def _new(self, name: str, path: Path | None, **about) -> Dataset:
-        dataset = Dataset(name=free_name(self.names, name), path=path, **about)
+        # Never named like the acquisition table's entry, which is always listed.
+        dataset = Dataset(name=free_name([TABLE, *self.names], name), path=path, **about)
         self.datasets.append(dataset)
         return dataset
 
@@ -1292,6 +1300,55 @@ class Library:
                     files, held.files = held.files, []
                     self._pass_on(dataset, tile, held, files)
 
+    # -- the acquisition table -------------------------------------------------------------
+
+    def plan(self, places, selected=(), channels=()) -> None:
+        """The microscope's acquisition table: ``places`` gives each tile's name and extent
+        in micrometres (x low, x high, y low, y high, z low, z high; as ``Stack.places``),
+        ``selected`` names the tiles of the rows selected in the table, and ``channels``
+        are its channels.
+
+        The table is listed first, as "Acquisition table", with a map of these tiles, so
+        that the operator sees where they lie before any is acquired. It holds no image
+        data, is never shown, and cannot be taken off the list. An empty table takes it
+        off until there is one again.
+        """
+        plan = (
+            tuple((str(name), tuple(float(edge) for edge in extent)) for name, extent in places),
+            tuple(str(name) for name in selected),
+            tuple(str(channel) for channel in channels),
+        )
+        with self._in_turn():
+            if plan == self._plan or self._closed:
+                return
+            self._plan = plan
+            self._offer()
+
+    def _table_entry(self) -> dict | None:
+        places, selected, channels = self._plan
+        if not places:
+            return None
+        chosen = set(selected)
+        positions = []
+        for name, (x0, x1, y0, y1, z0, z1) in places:
+            position = {"name": name, "um": {"x": [x0, x1], "y": [y0, y1], "z": [z0, z1]}}
+            if name in chosen:
+                position["selected"] = True
+            positions.append(position)
+        return {
+            "name": TABLE,
+            "table": True,
+            "shown": False,
+            "live": False,
+            "paused": False,
+            "removable": False,
+            "tiles": None,
+            "note": "",
+            "positions": sorted(positions, key=lambda one: _position_order(one["name"])),
+            "channels": list(channels),
+            "empty": False,
+        }
+
     # -- what the panel lists, and where a live view looks --------------------------------
 
     def _is_live(self, dataset: Dataset, now: float) -> bool:
@@ -1307,6 +1364,9 @@ class Library:
     def _offer(self) -> None:
         now = self.clock()
         offered = []
+        table = self._table_entry()
+        if table is not None:
+            offered.append(table)
         for dataset in self.datasets:
             live = self._is_live(dataset, now)
             entry = {

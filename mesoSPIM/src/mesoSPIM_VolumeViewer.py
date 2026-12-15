@@ -125,13 +125,27 @@ def viewer_settings(cfg) -> dict:
     return settings
 
 
-def open_window(main_window):
-    """Open the Volume Viewer, or bring the one already open to the front."""
+def webengine_available() -> bool:
+    """Whether PyQtWebEngine, which the Volume Viewer is drawn with, is installed."""
+    try:
+        from PyQt5 import QtWebEngineWidgets  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def open_window(main_window, unfold_table: bool = False):
+    """Open the Volume Viewer, or bring the one already open to the front.
+
+    ``unfold_table``: show the map of the acquisition table in its list (View > Tile
+    Overview), with the camera's field of view and the rows selected in the table.
+    """
     window = getattr(main_window, 'volume_viewer_window', None)
     if window is not None and window.isVisible():
         folder = acquisition_folder(main_window)
         if folder is not None:  # the list may save somewhere else by now
             window.watch(folder)
+        _keep_table_map(main_window, unfold_table)
         window.raise_()
         window.activateWindow()
         return window
@@ -154,7 +168,22 @@ def open_window(main_window):
         except Exception:
             # Without the feed the window still follows the acquisition from disk.
             logger.exception('The Volume Viewer could not be connected to the camera')
+    _keep_table_map(main_window, unfold_table)
     return window
+
+
+def _keep_table_map(main_window, unfold_table: bool) -> None:
+    """Draw the acquisition table on the open window now and from then on (TableMap), and
+    unfold its map if asked."""
+    try:
+        table_map = getattr(main_window, 'volume_viewer_table_map', None)
+        if table_map is None:
+            table_map = main_window.volume_viewer_table_map = TableMap(main_window)
+        table_map.update()
+        if unfold_table:
+            main_window.volume_viewer_window.unfold_table()
+    except Exception:
+        logger.exception('The Volume Viewer could not be given the acquisition table')
 
 
 def autostart(cfg) -> bool | None:
@@ -184,9 +213,7 @@ def offer_window(main_window) -> None:
     window = getattr(main_window, 'volume_viewer_window', None)
     if window is not None and window.isVisible():
         return
-    try:
-        from PyQt5 import QtWebEngineWidgets  # noqa: F401
-    except ImportError:
+    if not webengine_available():
         return
     if automatic:
         open_window(main_window)
@@ -308,20 +335,11 @@ def tile_places(core, rows, frame_shape) -> tuple:
     that cannot be read (an unknown zoom, say) is left out; the map then shows that tile
     once it is acquired.
     """
-    # The tiles are numbered here in one pass over the table, in the order they first
-    # appear and by the same four values the acquisition list tells tiles apart by
-    # (AcquisitionList.get_tile_index). Asking the list for each row's number instead
-    # walks the whole table every time: with 400 rows that held up mesoSPIM's window for
-    # a quarter of a second at the start of every stack.
-    numbered: dict[str, str] = {}
     places = {}
-    for row in rows:
+    for row, name, first_row_of_its_tile in _numbered(rows):
+        if not first_row_of_its_tile:
+            continue
         try:
-            tile = f"{row['x_pos']}{row['y_pos']}{row['z_start']}{row['rot']}"
-            first_row_of_its_tile = tile not in numbered
-            name = numbered.setdefault(tile, f'Tile {len(numbered) + 1}')
-            if not first_row_of_its_tile:
-                continue
             pixel = float(core.cfg.pixelsize[row['zoom']])
             z, y, x = stack_origin_um(row, core.cfg)
             depth = int(row.get_image_count()) * float(row['z_step'])
@@ -333,6 +351,135 @@ def tile_places(core, rows, frame_shape) -> tuple:
         except Exception:
             logger.debug('The place of a tile could not be worked out from its row', exc_info=True)
     return tuple(places.items())
+
+
+def _numbered(rows):
+    """Each row of the table with the name of its tile ('Tile 3') and whether it is the
+    first row of that tile; a row that cannot be read is named None.
+
+    The tiles are numbered in one pass over the table, in the order they first appear
+    and by the same four values the acquisition list tells tiles apart by
+    (AcquisitionList.get_tile_index). Asking the list for each row's number instead
+    walks the whole table every time: with 400 rows that held up mesoSPIM's window for a
+    quarter of a second at the start of every stack.
+    """
+    numbered: dict[str, str] = {}
+    for row in rows:
+        try:
+            tile = f"{row['x_pos']}{row['y_pos']}{row['z_start']}{row['rot']}"
+        except Exception:
+            yield row, None, False
+            continue
+        first = tile not in numbered
+        yield row, numbered.setdefault(tile, f'Tile {len(numbered) + 1}'), first
+
+
+def frame_shape_of(cfg, state) -> tuple[int, int]:
+    """The shape of a camera frame as the writers save it and the camera window shows it,
+    without a frame at hand: the camera's pixels after binning, turned by 90 degrees (the
+    camera's x runs down the saved picture), so (rows, columns) = (x pixels, y pixels).
+
+    It is what describe_stack is given from the first frame of a stack, so that tiles
+    planned in the table lie where the tiles of the run will.
+    """
+    camera = getattr(cfg, 'camera_parameters', {}) or {}
+    try:
+        binning = str(state['camera_binning'])
+    except Exception:
+        binning = str(camera.get('binning', '1x1'))
+    try:
+        x_binning, y_binning = (int(part) for part in binning.lower().split('x'))
+    except ValueError:
+        x_binning = y_binning = 1
+    x_pixels = int(camera.get('x_pixels', 2048)) // max(x_binning, 1)
+    y_pixels = int(camera.get('y_pixels', 2048)) // max(y_binning, 1)
+    return (x_pixels, y_pixels)
+
+
+def table_plan(core, rows, frame_shape, selected_rows=()) -> tuple[tuple, tuple]:
+    """The acquisition table as the Volume Viewer draws it before (and during) a run:
+    where each of its tiles lies (``tile_places``) and the names of the tiles of the
+    rows selected in the table, each named once."""
+    names = [name for _, name, _ in _numbered(rows)]
+    selected = []
+    for row in selected_rows or ():
+        if isinstance(row, int) and 0 <= row < len(names) and names[row] is not None and names[row] not in selected:
+            selected.append(names[row])
+    return tile_places(core, rows, frame_shape), tuple(selected)
+
+
+def field_of_view(cfg, state, frame_shape) -> dict | None:
+    """Where the camera looks now, in the micrometres the tiles are drawn in: x and y,
+    each from low to high, or None when the stage position or the zoom is unknown.
+
+    It is the place a stack started here would have: the stage position with the
+    configuration's flipped axes (``stack_origin_um``), and as wide as a frame at the
+    zoom that is set.
+    """
+    try:
+        position = state['position']
+        pixel = float(cfg.pixelsize[state['zoom']])
+        _, y, x = stack_origin_um({'x_pos': position['x_pos'], 'y_pos': position['y_pos'], 'z_start': 0}, cfg)
+    except Exception:
+        return None
+    return {
+        'x': [round(x, 6), round(x + int(frame_shape[1]) * pixel, 6)],
+        'y': [round(y, 6), round(y + int(frame_shape[0]) * pixel, 6)],
+    }
+
+
+# How often the map of the acquisition table and the camera's place on it are brought up
+# to date: twice a second while nothing is acquired (the stage moves, the table is
+# edited), every few seconds while a run goes on (only the stage moves, and the run
+# must not share mesoSPIM's window with more than it needs).
+MAP_IDLE_MS = 500
+MAP_RUN_MS = 5000
+_RUNNING = ('run_acquisition_list', 'run_selected_acquisition')
+
+
+class TableMap(QtCore.QObject):
+    """Keeps the Volume Viewer's map of the acquisition table and the camera's field of
+    view on it up to date, from a timer in mesoSPIM's window.
+
+    The table is read as it stands (rows added, edited, a table loaded), with the rows
+    selected in it (all of them, not only the first). With no Volume Viewer window open
+    each tick returns at once.
+    """
+
+    def __init__(self, main_window) -> None:
+        super().__init__(main_window)
+        self.main_window = main_window
+        self.timer = QtCore.QTimer(self)
+        self.timer.timeout.connect(self.update)
+        self.timer.start(MAP_IDLE_MS)
+        self._running = False
+
+    def window(self):
+        window = getattr(self.main_window, 'volume_viewer_window', None)
+        return window if window is not None and window.isVisible() else None
+
+    def update(self) -> None:
+        window = self.window()
+        if window is None:
+            return
+        try:
+            state = self.main_window.state
+            running = state['state'] in _RUNNING
+            if running != self._running:
+                self._running = running
+                self.timer.setInterval(MAP_RUN_MS if running else MAP_IDLE_MS)
+            cfg = self.main_window.cfg
+            shape = frame_shape_of(cfg, state)
+            rows = state['acq_list']
+            manager = getattr(self.main_window, 'acquisition_manager_window', None)
+            selected = manager.get_selected_rows() if manager is not None else None
+            places, chosen = table_plan(self.main_window.core, rows, shape, sorted(set(selected or ())))
+            lasers = [laser[:-3] if laser.endswith(' nm') else laser for laser in rows.get_unique_attr_list('laser')]
+            window.plan(places, chosen, lasers)
+            window.stage(field_of_view(cfg, state, shape))
+        except Exception:
+            # The map must never take mesoSPIM's window down with it.
+            logger.debug('The Volume Viewer could not be told the acquisition table', exc_info=True)
 
 
 class Feed(QtCore.QObject):

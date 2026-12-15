@@ -537,6 +537,22 @@ class Viewer:
             where["await"] = {"store": f"live/{preview}", "chunk": list(chunk)}
         self._server.scene.look_at_newest(where)
 
+    def stage(self, fov: dict | None) -> None:
+        """Where the microscope's camera looks now: ``{"x": [low, high], "y": [low, high]}``
+        in micrometres, the coordinates the acquisitions' positions are given in, or None.
+        The page draws it on the maps of the list as a dashed box named "FOV"."""
+        self.start()
+        assert self._server is not None
+        if fov is not None:
+            fov = {axis: [float(fov[axis][0]), float(fov[axis][1])] for axis in ("x", "y")}
+        self._server.scene.move_stage(fov)
+
+    def unfold(self, name: str) -> None:
+        """Select an entry of the panel's list and unfold its map, as a click on its arrow does."""
+        self.start()
+        assert self._server is not None
+        self._server.scene.unfold(name)
+
     def remove(self, layer: str) -> bool:
         with self._lock:
             gone = self._layers.pop(layer, None) is not None

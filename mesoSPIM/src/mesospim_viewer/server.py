@@ -50,7 +50,9 @@ class Scene:
 
     Where the live view should be looking (``follow``) is state too, but it
     moves with every plane, so it travels beside the scene rather than in it:
-    a new plane then costs a few bytes, not the whole scene again.
+    a new plane then costs a few bytes, not the whole scene again. So does where
+    the microscope's camera looks (``stage``), which moves with the stage, and the
+    wish to unfold an entry of the list (View > Tile Overview).
     """
 
     def __init__(self) -> None:
@@ -68,6 +70,9 @@ class Scene:
         self.notice: dict = {"text": "", "count": 0}
         # Where a live view should be looking, and how often that has moved.
         self.follow: dict = {"count": 0}
+        # Where the camera looks (``fov``: x and y in micrometres, or None), and which
+        # entry of the list the page is asked to unfold (``unfold``: name and count).
+        self.stage: dict = {"count": 0, "fov": None, "unfold": {"name": None, "count": 0}}
         self.sequence = 0
         self._events: deque[tuple[int, dict]] = deque(maxlen=EVENT_LOG)
 
@@ -122,6 +127,21 @@ class Scene:
             self.follow = {**wanted, "count": self.follow["count"] + 1}
             self._changed.notify_all()
 
+    def move_stage(self, fov: dict | None) -> None:
+        """Where the camera looks now, or None when that is not known."""
+        with self._changed:
+            if fov == self.stage["fov"]:
+                return
+            self.stage = {**self.stage, "fov": fov, "count": self.stage["count"] + 1}
+            self._changed.notify_all()
+
+    def unfold(self, name: str) -> None:
+        """Ask the page to select an entry of the list and unfold its map, once."""
+        with self._changed:
+            unfold = {"name": name, "count": self.stage["unfold"]["count"] + 1}
+            self.stage = {**self.stage, "unfold": unfold, "count": self.stage["count"] + 1}
+            self._changed.notify_all()
+
     def emit(self, event: dict) -> int:
         """Tell the page something that happened, once."""
         with self._changed:
@@ -130,14 +150,18 @@ class Scene:
             self._changed.notify_all()
             return self.sequence
 
-    def wait_past(self, version: int, timeout: float, sequence: int = -1, follow: int = -1) -> dict:
+    def wait_past(
+        self, version: int, timeout: float, sequence: int = -1, follow: int = -1, stage: int = -1
+    ) -> dict:
         """What is new for a page that holds ``version``, has heard events up to
-        ``sequence`` and has followed up to ``follow``; waits until something is."""
+        ``sequence``, has followed up to ``follow`` and has drawn the stage up to
+        ``stage``; waits until something is."""
         with self._changed:
             self._changed.wait_for(
                 lambda: self.version != version
                 or (sequence >= 0 and self.sequence != sequence)
-                or (follow >= 0 and self.follow["count"] != follow),
+                or (follow >= 0 and self.follow["count"] != follow)
+                or (stage >= 0 and self.stage["count"] != stage),
                 timeout=timeout,
             )
             answer: dict = {
@@ -145,6 +169,8 @@ class Scene:
                 "sequence": self.sequence,
                 "follow": self.follow,
             }
+            if stage >= 0 and self.stage["count"] != stage:
+                answer["stage"] = self.stage
             if self.version != version:
                 answer.update(
                     cameraVersion=self.camera_version,
@@ -500,7 +526,8 @@ class Handler(BaseHTTPRequestHandler):
             wait = min(float(query.get("wait", ["0"])[0]), LONGEST_WAIT_S)
             self._send_json(
                 self.server.scene.wait_past(
-                    number("since"), wait, sequence=number("events"), follow=number("follow")
+                    number("since"), wait, sequence=number("events"), follow=number("follow"),
+                    stage=number("stage"),
                 )
             )
             return

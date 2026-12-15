@@ -121,8 +121,10 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
         self.acquisition_manager_window = mesoSPIM_AcquisitionManagerWindow(self)
         self.acquisition_manager_window.show()
 
-        self.tile_view_window = mesoSPIM_TileViewWindow(self)
-        self.tile_view_window.show()
+        # The Tile Overview is the Volume Viewer's map of the acquisition table (View > Tile
+        # Overview). The old window of its own is made only where the Volume Viewer cannot
+        # be (PyQtWebEngine missing), and only when it is asked for.
+        self.tile_view_window = None
 
         self.webcam_window = None
         self.check_config_file()
@@ -147,13 +149,12 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
         move_window_into_screen(self.camera_window, window_pos[0] + self.width() + 50, window_pos[1])
         move_window_into_screen(self.acquisition_manager_window, window_pos[0], window_pos[1] + self.height() + 50)
 
-        # Tile View and Webcam windows occupy the right-most quarter of the screen,
-        # stacked on top of each other (Tile View above, Webcam below)
+        # The Webcam window occupies the right-most quarter of the screen, in its lower half
+        # (where the old Tile Overview window sat above it)
         available = QtWidgets.QApplication.primaryScreen().availableGeometry()
         quarter_width = available.width() // 4
         half_height = available.height() // 2
         right_x = available.right() - quarter_width + 1
-        self.tile_view_window.move(right_x, available.top())
         if self.webcam_window:
             self.webcam_window.move(right_x, available.top() + half_height)
 
@@ -297,7 +298,16 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
             self.webcam_window.show()
 
     def open_tile_view_window(self):
+        """View > Tile Overview: the Volume Viewer with the map of the acquisition table
+        unfolded (the tiles planned, the camera's field of view, the rows selected). Without
+        PyQtWebEngine, the old Tile Overview window instead."""
+        if mesoSPIM_VolumeViewer.webengine_available():
+            mesoSPIM_VolumeViewer.open_window(self, unfold_table=True)
+            return
+        if self.tile_view_window is None:
+            self.tile_view_window = mesoSPIM_TileViewWindow(self)
         self.tile_view_window.show()
+        self.tile_view_window.raise_()
 
 
     def __del__(self):
@@ -329,7 +339,8 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
             self.contrast_window.close()
         if self.waveform_window:
             self.waveform_window.close()
-        self.tile_view_window.close()
+        if self.tile_view_window is not None:
+            self.tile_view_window.close()
         mesoSPIM_VolumeViewer.close_window(self)
         if self.scriptwindow:
             self.scriptwindow.close()
@@ -547,7 +558,7 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
         self.actionOpen_Camera_Window.triggered.connect(self.camera_window.show)
         self.actionOpen_Webcam_Window.triggered.connect(self.open_webcam_window)
         self.actionOpen_Acquisition_Manager.triggered.connect(self.acquisition_manager_window.show)
-        self.actionOpen_Tile_Overview.triggered.connect(self.tile_view_window.show)
+        self.actionOpen_Tile_Overview.triggered.connect(self.open_tile_view_window)
         self.actionOpen_Volume_Viewer.triggered.connect(lambda: mesoSPIM_VolumeViewer.open_window(self))
         self.actionCascade_windows.triggered.connect(self.cascade_all_windows)
 

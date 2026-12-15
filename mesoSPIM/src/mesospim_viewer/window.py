@@ -39,7 +39,7 @@ from pathlib import Path
 from .live import Stack, thin
 from .omezarr import NotAStore
 from .viewer import Viewer, _qt
-from .watch import PLANES_PER_S, Library
+from .watch import PLANES_PER_S, TABLE, Library
 
 logger = logging.getLogger(__name__)
 
@@ -201,6 +201,22 @@ def make_window_class():
 
         def end_stack(self) -> None:
             self._enqueue(("end",))
+
+        # -- the acquisition table and the camera ------------------------------------------
+
+        def plan(self, places, selected=(), channels=()) -> None:
+            """The tiles of the acquisition table, drawn before any run (see :meth:`Library.plan`)."""
+            places, selected, channels = tuple(places), tuple(selected), tuple(channels)
+            self._later(lambda: self.library.plan(places, selected, channels))
+
+        def stage(self, fov: dict | None) -> None:
+            """Where the camera looks now, drawn on the maps (see :meth:`Viewer.stage`).
+            Only a few bytes for the page; nothing waits for the library."""
+            self.viewer.stage(fov)
+
+        def unfold_table(self) -> None:
+            """Show the map of the acquisition table in the list."""
+            self.viewer.unfold(TABLE)
 
         def end_run(self) -> None:
             """The whole run is over (see :meth:`Library.end_run`)."""
