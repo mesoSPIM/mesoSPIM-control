@@ -430,3 +430,21 @@ def test_an_ended_entry_that_still_names_a_file_does_not_keep_the_run_off_the_li
     library.clock.tick()
     library.poll()
     assert "Brain" in library.names, "the finished run stays listed from its files"
+
+
+def test_a_run_taken_off_the_list_lets_go_of_its_files(library, tmp_path):
+    """A TIFF that has been read is mapped into memory, and Windows refuses to delete a
+    mapped file. The stacks of a run taken off the list stayed open among the 128 kept
+    (2026-12-15: four TIFFs could not be deleted until mesoSPIM was closed)."""
+    from mesoSPIM.src.plugins.ImageWriters.TiffWriter import TiffWriter
+
+    acquire(tmp_path, "Gut", TiffWriter, ".tiff")
+    assert library.open(tmp_path / "Gut_Tile0_Ch488_Sh0.tiff") == ["Gut"]
+    view = library.viewer
+    for source in sources(view, "Gut").values():
+        assert get(view.url + source + "0/0/0/0")[0] == 200  # the file is now mapped
+    assert library.remove("Gut")
+    with filestack._held_lock:
+        assert not [path for path in filestack._held if tmp_path in path.parents]
+    for file in tmp_path.glob("*.tiff"):
+        file.unlink()  # PermissionError on Windows while it is still mapped

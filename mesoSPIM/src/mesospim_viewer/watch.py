@@ -677,8 +677,12 @@ class Library:
                 held.name = ""
         for tile in dataset.tiles.values():
             self.viewer.guard(tile.path, None)
+        in_files = [tile.path for tile in dataset.tiles.values() if tile.in_a_file]
         dataset.tiles.clear()
         self.viewer.remove(dataset.name)
+        # Its files are let go, so that they can be deleted or moved (on Windows a file
+        # that has been read stays mapped until it is closed).
+        filestack.let_go(in_files)
 
     def _put_previews_on(self, dataset: Dataset) -> None:
         for held in dataset.previews:

@@ -730,6 +730,24 @@ def virtual(path: Path) -> VirtualStore | None:
     return made
 
 
+def let_go(paths) -> None:
+    """Close the stacks at ``paths``, for an acquisition the viewer no longer shows.
+
+    A TIFF or raw file that has been read stays mapped into memory, and Windows refuses
+    to delete a mapped file; an HDF5 file is closed once none of its stacks is kept.
+    A stack asked for again later is simply opened again (:func:`virtual`).
+    """
+    wanted = set(paths)
+    with _held_lock:
+        closing = [_held.pop(path) for path in list(_held) if path in wanted]
+        still = {path.parent for path in _held}
+    for old in closing:
+        old.close()
+    for file in {held.about.file for held in closing if held.about.setup is not None}:
+        if file not in still:
+            _h5_let_go(file)
+
+
 def position_name(path: Path) -> str | None:
     """How the panel names a stack in a file: "Tile 3" where the file or its name says
     which tile it is. None for a path that is not a stack in a file."""
