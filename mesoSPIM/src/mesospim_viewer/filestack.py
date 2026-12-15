@@ -46,6 +46,8 @@ CHUNK = (16, 256, 256)
 SMALLEST = 32
 # How many stacks are kept open at a time; the one used longest ago is closed first.
 OPEN_AT_ONCE = 128
+# The side of the square a contrast sample of a stack without smaller copies is cut from.
+SAMPLE_ACROSS = 1024
 # What a run of TIFF or raw files is known by: 'Brain.tiff.run' for the files whose names
 # share 'Brain'. No file of that name exists; it only stands for the run.
 RUN_MARK = ".run"
@@ -415,14 +417,24 @@ class VirtualStore:
         return self.about.setup is not None and len(self.about.native) < 2
 
     def sample(self, planes: int):
-        """A small picture of the whole stack, for setting the contrast: the smallest
-        copy, through up to ``planes`` planes spread over the depth."""
+        """A small picture of the stack, for setting the contrast: the smallest copy,
+        through up to ``planes`` planes spread over the depth.
+
+        For a stack that is costly to shrink (see :attr:`costly`) it is the middle of
+        the stack at full detail instead, ``SAMPLE_ACROSS`` voxels square: a few blocks
+        of each plane, where a smaller copy would mean reading every block."""
         import numpy as np
 
-        level = len(self.shapes) - 1
+        level = 0 if self.costly else len(self.shapes) - 1
         depth, rows, columns = self.shapes[level]
+        if self.costly:
+            top, left = max(0, (rows - SAMPLE_ACROSS) // 2), max(0, (columns - SAMPLE_ACROSS) // 2)
+            rows_cut = slice(top, min(rows, top + SAMPLE_ACROSS))
+            columns_cut = slice(left, min(columns, left + SAMPLE_ACROSS))
+        else:
+            rows_cut, columns_cut = slice(0, rows), slice(0, columns)
         picked = np.unique(np.linspace(0, depth - 1, min(planes, depth)).round().astype(int))
-        return np.stack([self._cut(level, slice(z, z + 1), slice(0, rows), slice(0, columns))[0] for z in picked])
+        return np.stack([self._cut(level, slice(z, z + 1), rows_cut, columns_cut)[0] for z in picked])
 
     def close(self) -> None:
         with self._lock:

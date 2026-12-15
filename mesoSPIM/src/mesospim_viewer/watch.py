@@ -1426,7 +1426,8 @@ class Library:
     def _holds_nothing(dataset: Dataset) -> bool:
         if any(held.preview.top >= 0 for held in dataset.previews):
             return False
-        return not any(tile.landing.holds_data for tile in dataset.tiles.values())
+        # A stack in a TIFF, raw or HDF5 file is all there: nothing lands in it to be seen.
+        return not any(tile.in_a_file or tile.landing.holds_data for tile in dataset.tiles.values())
 
     @staticmethod
     def _note(dataset: Dataset) -> str:

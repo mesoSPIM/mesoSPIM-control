@@ -237,7 +237,9 @@ def test_the_pieces_of_an_hdf5_stack_keep_the_cameras_sixteen_bits(h5_run):
     assert data.max() > 40000
     assert np.array_equal(piece(held, 0, (0, 0, 0)), data[:16, :256, :256])
     assert np.array_equal(piece(held, 1, (1, 0, 0))[:16, : ROWS // 2, : COLUMNS // 2], data[16:32, ::2, ::2])
-    assert held.costly and sample_window(held.store, None) is None, "left to the page: a sample would read every block"
+    # Without smaller copies of its own, its contrast is sampled from the middle of the
+    # stack at full detail: left to the page, it stayed black in the volume view.
+    assert held.costly and sample_window(held.store, None) is not None
 
 
 # -- which files make a run ---------------------------------------------------------------------
@@ -266,6 +268,7 @@ def test_opening_one_file_of_a_run_opens_the_whole_run(library, tiff_run):
     assert names == ["Brain"]
     entry = offered(library.viewer)["Brain"]
     assert entry["shown"] and entry["channels"] == ["488", "561"] and entry["tiles"] == 2
+    assert entry["empty"] is False, "the panel must not say a run opened from its files holds nothing"
     assert [position["name"] for position in entry["positions"]] == ["Tile 1", "Tile 2"]
     assert entry["positions"][1]["um"]["y"] == [700.0, 700.0 + ROWS * PIXEL_UM]
     assert len(sources(library.viewer, "Brain")) == 2, "two tiles feed each channel"
@@ -283,6 +286,7 @@ def test_a_folder_of_runs_saved_as_files_lists_them(library, tiff_run, h5_run, t
     assert library.open(h5_run / "Brain.h5") == ["Brain (2)"]
     entry = offered(library.viewer)["Brain (2)"]
     assert entry["channels"] == ["488", "561"] and [p["name"] for p in entry["positions"]] == ["Tile 1", "Tile 2"]
+    assert entry["empty"] is False
     with pytest.raises(NotAStore):
         library.open(tmp_path / "missing.tiff")
 
@@ -356,6 +360,7 @@ def test_a_live_run_saved_as_tiff_is_opened_from_its_files_when_it_is_over(libra
     assert opened.path == (tmp_path / "Liver.tiff.run").resolve() and not opened.previews
     entry = offered(library.viewer)["Liver"]
     assert entry["tiles"] == 2 and entry["channels"] == ["488", "561"] and not entry["live"]
+    assert entry["empty"] is False, "its files hold the run: no 'holds no image data yet' over it"
     assert all(name.startswith("store-") for name in sources(library.viewer, "Liver"))
 
 

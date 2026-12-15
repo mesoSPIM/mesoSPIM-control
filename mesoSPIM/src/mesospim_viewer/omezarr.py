@@ -504,9 +504,10 @@ def sample_window(store: Store, channel: int | None = None) -> tuple[float, floa
     try:
         in_a_file = filestack.virtual(store.path)
         if in_a_file is not None:
-            # Where a sample would mean reading whole planes, it is left to the page,
-            # which sets the contrast from what is on screen.
-            return None if in_a_file.costly else robust_window(in_a_file.sample(SAMPLE_PLANES))
+            # One without smaller copies is sampled in its middle (VirtualStore.sample):
+            # left to the page, it stayed black in the volume view, where the page does
+            # not measure.
+            return robust_window(in_a_file.sample(SAMPLE_PLANES))
     except Exception as error:  # noqa: BLE001 -- a file that has gone or cannot be read
         logger.debug("no contrast from %s: %s", store.path, error)
         return None
