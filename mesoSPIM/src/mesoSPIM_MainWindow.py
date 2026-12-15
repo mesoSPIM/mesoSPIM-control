@@ -589,7 +589,7 @@ class mesoSPIM_MainWindow(QtWidgets.QMainWindow):
         self.actionEtl_Autoadjust.triggered.connect(lambda: self.etl_autoadjust.start())
 
         # Add beam profile analysis to Utils menu
-        self.actionBeam_Profile = QtWidgets.QAction("Analyse Beam Profile (snap of a static beam)", self)
+        self.actionBeam_Profile = QtWidgets.QAction("Analyse Beam Profile (snap: ASLM or static beam)", self)
         self.menuUtils.addAction(self.actionBeam_Profile)
         self.actionBeam_Profile.triggered.connect(self.launch_beam_profile_window)
 
