@@ -122,7 +122,10 @@ class mesoSPIM_Core(QtCore.QObject):
             require_nidaqmx(f"NI hardware selected in the config file ({', '.join(ni_selected)})")
 
         self.frame_queue = deque([])
-        self.frame_queue_display = deque([], maxlen=1)    
+        self.frame_queue_display = deque([], maxlen=1)
+        # The last dict send_progress() emitted, for clients that poll instead of listening
+        # to sig_progress (remote control get_progress). None until an acquisition list reports.
+        self.last_progress = None    
 
         # Remote Control and AI Assistant: the session they share, and the one controller holding it.
         self._remote_session = {"operation": None, "counter": 0}
@@ -504,6 +507,7 @@ class mesoSPIM_Core(QtCore.QObject):
                 'time_passed_string': time_passed_string,
                 'remaining_time_string': remaining_time_string,
         }
+        self.last_progress = dict
         self.sig_progress.emit(dict)
 
     def _channel_f_check(self, f_target):
@@ -1163,6 +1167,7 @@ class mesoSPIM_Core(QtCore.QObject):
         ''' Housekeeping: Prepare the acquisition list '''
         self.image_count = 0
         self.acquisition_count = 0
+        self.last_progress = None
         self.total_acquisition_count = len(acq_list)
         self.total_image_count = acq_list.get_image_count()
         self.start_time = time.time()

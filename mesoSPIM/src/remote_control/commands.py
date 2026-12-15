@@ -1022,13 +1022,33 @@ command(
 )
 
 
+def _progress_counts(core):
+    """The counts of the latest acquisition list, from the last dict Core.send_progress()
+    emitted (the one the GUI progress bars show). The Core reports every 5th plane and resets
+    it when a list starts; until then, all None. current_acquisition is 1-based, as in
+    "acquisition 1 of 8"."""
+    progress = getattr(core, "last_progress", None)
+    if not isinstance(progress, dict):
+        return {key: None for key in ("current_plane", "total_planes", "current_acquisition",
+                                      "total_acquisitions", "images_done", "total_images",
+                                      "time_passed", "time_remaining")}
+    current_acq = progress.get("current_acq")
+    return {
+        "current_plane": progress.get("current_image_in_acq"),
+        "total_planes": progress.get("images_in_acq"),
+        "current_acquisition": current_acq + 1 if isinstance(current_acq, int) else None,
+        "total_acquisitions": progress.get("total_acqs"),
+        "images_done": progress.get("image_counter"),
+        "total_images": progress.get("total_image_count"),
+        "time_passed": progress.get("time_passed_string"),
+        "time_remaining": progress.get("remaining_time_string"),
+    }
+
+
 def _run_get_progress(core, args):
     return {
         "state": state(core, "state"),
-        "current_plane": state(core, "current_framenumber"),
-        "total_planes": state(core, "snap_count"),
-        "current_acquisition": state(core, "current_acquisition"),
-        "total_acquisitions": state(core, "total_acquisitions"),
+        **_progress_counts(core),
         "operation": operation_snapshot(core),
     }
 
@@ -1038,7 +1058,9 @@ command(
     READ,
     _run_get_progress,
     accept=no_args,
-    hint="in: none. out: {state, ...counts, operation}",
+    hint="in: none. out: {state, current_plane, total_planes, current_acquisition (1-based), "
+    "total_acquisitions, images_done, total_images, time_passed, time_remaining, operation}. "
+    "Counts are those of the latest acquisition list (updated every 5 planes), null before one runs",
 )
 
 
