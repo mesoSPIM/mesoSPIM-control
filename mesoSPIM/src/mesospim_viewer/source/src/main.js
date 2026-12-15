@@ -65,7 +65,7 @@ const REPORT_MS = 150;
 // -- talking to Python ---------------------------------------------------------
 
 async function fetchState(held, wait) {
-  const query = `since=${held.version}&events=${held.sequence}&follow=${held.follow}&wait=${wait}`;
+  const query = `since=${held.version}&events=${held.sequence}&follow=${held.follow}&stage=${held.stage ?? -1}&wait=${wait}`;
   const response = await fetch(`/api/state?${query}`);
   if (!response.ok) throw new Error(`state: ${response.status}`);
   return response.json();
@@ -362,7 +362,7 @@ function applyScene(viewer, answer, seen) {
 }
 
 async function follow(viewer, first) {
-  const held = { version: -1, sequence: -1, follow: -1 };
+  const held = { version: -1, sequence: -1, follow: -1, stage: 0 };
   const seen = { cameraVersion: first?.cameraVersion ?? 0, shown: new Set(), turn: 0, layout: null, fit: false, fresh: false };
   let answer = first;
   for (;;) {
@@ -380,6 +380,11 @@ async function follow(viewer, first) {
         held.follow = count;
         setNewest(viewer, answer.follow);
       }
+      // Where the microscope's camera looks, beside the scene: drawn on the maps.
+      if (answer.stage && answer.stage.count !== held.stage) {
+        held.stage = answer.stage.count;
+        viewer.panel?.setStage?.(answer.stage);
+      }
     }
     try {
       answer = await fetchState(held, POLL_WAIT_S);
@@ -393,7 +398,7 @@ async function follow(viewer, first) {
 async function main() {
   let first = null;
   try {
-    first = await fetchState({ version: -1, sequence: -1, follow: -1 }, 0);
+    first = await fetchState({ version: -1, sequence: -1, follow: -1, stage: 0 }, 0);
   } catch {
     // Python is not answering yet; the loop below keeps asking.
   }

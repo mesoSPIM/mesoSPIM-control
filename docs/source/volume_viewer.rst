@@ -169,6 +169,20 @@ What is on screen
     shows it and goes to the tile. Tiles that lie on exactly the same spot
     (the same place acquired at another angle, or lit from the other side) are
     drawn one inside the other, so each can be pointed at and clicked.
+  * *Acquisition table*: always at the top of the list, marked **Planned**:
+    the tiles of the acquisition table, drawn before anything is acquired and
+    redrawn whenever the table changes (rows added or edited, a table
+    loaded). It holds no images: it has no eye and cannot be taken off the
+    list, and a click on one of its cells only moves the view, never the
+    stage. **View > Tile Overview** opens the Volume Viewer with this map
+    unfolded; it replaces the old Tile Overview window, which opens only
+    where PyQtWebEngine is missing. The tiles lie exactly where the run will
+    put them. On it, and on the map of a running acquisition, the camera's
+    field of view is a dashed box named **FOV** that follows the stage (twice
+    a second, every few seconds during a run), and the tiles of all rows
+    selected in the acquisition table have a thick outline and the word
+    **selected**. Planned tiles are thin; nothing is told apart by colour
+    alone.
   * *The map and the picture answer each other.* Point at a cell, and a box
     is drawn around that tile in the picture. Point at a tile in the picture,
     and its cell lights up, with its name under the map. A click on a tile in
@@ -511,28 +525,36 @@ windows, or need a real Stop, and a script outside mesoSPIM cannot do them:
     list, click the one that is not shown (its eye is crossed out) to fold its
     positions out. After a moment its map should be there. A click on a cell
     should show the acquisition and go to that tile.
-11. **After a time lapse.** Run a time lapse of two time points, with any
+11. **The acquisition table and the camera.** Before any acquisition, open
+    **View > Tile Overview**. The Volume Viewer should open with
+    *Acquisition table* unfolded, its tiles laid out as in a run. Move the
+    stage: the dashed **FOV** box should follow within a second. Select two
+    rows of different tiles in the Acquisition Manager: both tiles should get
+    a thick outline and say *selected*. Add a row: the map should show it.
+    Then run the table: the tiles of the run should lie exactly on the
+    planned ones.
+12. **After a time lapse.** Run a time lapse of two time points, with any
     writer. While it runs, the file names in the acquisition table end in
     ``_Time000``, then ``_Time001``. When it has finished, and also when you
     stop it halfway, the names should be back to what they were before.
-12. **The writer process is ended.** Start a long stack with
+13. **The writer process is ended.** Start a long stack with
     ``MP_OME_Zarr_Writer``. In the Windows Task Manager, end the newest ``python``
     process (the writer runs in a process of its own). Within a few seconds
     mesoSPIM's status line should read ``NOT SAVING``, the log should say that
     the writer process ended unexpectedly, and the acquisition should go on to
     the next stack, which is saved as usual. Stop must still work.
-13. **The same time point once more.** With ``MP_OME_Zarr_Writer``, run a
+14. **The same time point once more.** With ``MP_OME_Zarr_Writer``, run a
     time lapse of one time point of two tiles, wait more than ten minutes, and
     run it again under the same name. In the viewer the tiles should be
     replaced by the new data as it is written, without closing the window.
-14. **A run saved as TIFF, and one as HDF5.** Run two tiles in two channels
+15. **A run saved as TIFF, and one as HDF5.** Run two tiles in two channels
     with ``Tiff_Writer``. While it runs the picture comes from the camera's
     frames, and the data folder's list shows the run once. A moment after the
     run has ended, zoom in: the picture should now be sharp, because it is read
     from the files. Close the Volume Viewer, open it again, choose **Open…**,
     *A file*, and pick any one of the run's TIFF files: all four stacks should
     appear, as two tiles with two channels. Repeat with ``H5_BDV_Writer``.
-15. **Do neighbouring tiles line up?** With real data from the microscope, look
+16. **Do neighbouring tiles line up?** With real data from the microscope, look
     at the strip two neighbouring tiles share. A structure in it should be in
     the same place in both. If the tiles look mirrored against each other, or
     the mosaic is laid out the wrong way round, write down which writer saved
@@ -542,7 +564,7 @@ windows, or need a real Stop, and a script outside mesoSPIM cannot do them:
     tiles. A TIFF run is placed by the stage position as its ``_meta.txt``
     gives it, without that setting, and an HDF5 run as BigStitcher would place
     it. Only real data shows whether each is right.
-16. **A folder with a very long name.** mesoSPIM checks before a run whether a
+17. **A folder with a very long name.** mesoSPIM checks before a run whether a
     file path would be too long for Windows (260 characters), and only does so
     on Windows. With ``MP_OME_Zarr_Writer``, an ordinary run of two tiles
     must start and be saved as before. Then choose a folder whose path is about

@@ -767,6 +767,103 @@ def test_a_run_that_starts_comes_in_on_top_and_selects_itself(pages, viewers, tm
     assert not errors, errors
 
 
+# -- the acquisition table: the tiles planned, the camera, the rows selected ----------------------
+
+TABLE_PLACES = (("Tile 1", (0.0, 100.0, 0.0, 80.0, 0.0, 50.0)), ("Tile 2", (90.0, 190.0, 0.0, 80.0, 0.0, 50.0)),
+                ("Tile 3", (0.0, 100.0, 70.0, 150.0, 0.0, 50.0)))
+
+TABLE_MAP = """() => { const map = document.querySelector('.acquisition.table .tile-map');
+  if (!map) return null;
+  const visible = (node) => node && node.getAttribute('visibility') !== 'hidden';
+  return {
+    cells: [...map.querySelectorAll('.position')].map(c => [c.dataset.name, c.classList.contains('selected')]),
+    selectedMarks: [...map.querySelectorAll('.selected-label')].map(t => t.textContent),
+    outlines: map.querySelectorAll('.selected-outline').length,
+    fov: visible(map.querySelector('.fov')) ? ['x', 'y', 'width', 'height'].map(a => +map.querySelector('.fov').getAttribute(a)) : null,
+    fovLabel: visible(map.querySelector('.fov-label')) ? map.querySelector('.fov-label').textContent : null,
+    fovDashed: getComputedStyle(map.querySelector('.fov')).strokeDasharray,
+    viewBox: map.querySelector('svg').getAttribute('viewBox').split(' ').map(Number),
+  }; }"""
+
+
+def test_the_acquisition_table_is_mapped_before_any_run(pages, viewers, stacks):
+    """Before anything is acquired the table's tiles are a map at the top of the list, the
+    rows selected in the table marked by a thick outline and the word "selected" (not by
+    colour), and nothing to show, hide or take off."""
+    view = viewers(ui="simple")
+    view.add(stacks[0], layer="shown")
+    library = Library(view)
+    library.plan(TABLE_PLACES, ["Tile 2", "Tile 3"], ["488"])
+    page, errors = _opened(pages, view, layers=2)
+    bar = until(lambda: page.evaluate("""() => { const row = document.querySelector('.acquisition.table');
+      return row && { name: row.dataset.name, badge: row.querySelector('.badge').textContent,
+        remove: row.querySelector('.remove') !== null, eye: row.querySelector('button.eye') !== null,
+        sub: row.querySelector('.sub').textContent }; }"""))
+    assert bar == {"name": "Acquisition table", "badge": "Planned", "remove": False, "eye": False,
+                   "sub": "3 positions planned · 2 selected · 488"}
+    # Listed first and alone, it is selected and its map unfolded.
+    seen = until(lambda: page.evaluate(TABLE_MAP))
+    assert seen["cells"] == [["Tile 1", False], ["Tile 2", True], ["Tile 3", True]]
+    assert seen["selectedMarks"] == ["selected", "selected"] and seen["outlines"] == 2
+    assert seen["fov"] is None, "no stage position told yet"
+    assert not errors, errors
+
+
+def test_the_field_of_view_follows_the_stage_on_the_map(pages, viewers, stacks):
+    """The camera's field of view is a dashed box named FOV; the map grows to take it in
+    when the stage is away from the tiles, without the list being drawn anew."""
+    view = viewers(ui="simple")
+    view.add(stacks[0], layer="shown")
+    library = Library(view)
+    library.plan(TABLE_PLACES)
+    page, errors = _opened(pages, view, layers=2)
+    until(lambda: page.evaluate(TABLE_MAP))
+    page.evaluate("() => { document.querySelector('.acquisition.table').dataset.kept = 'yes'; }")
+    view.stage({"x": [90.0, 190.0], "y": [0.0, 80.0]})
+    seen = until(lambda: page.evaluate(TABLE_MAP), lambda seen: seen["fov"] is not None)
+    assert seen["fov"] == [90.0, 0.0, 100.0, 80.0] and seen["fovLabel"] == "FOV"
+    assert seen["fovDashed"] not in ("", "none"), "dashed, told from a tile by its line"
+    view.stage({"x": [1000.0, 1100.0], "y": [500.0, 580.0]})
+    seen = until(lambda: page.evaluate(TABLE_MAP), lambda seen: seen["fov"] and seen["fov"][0] == 1000.0)
+    x, y, wide, high = seen["viewBox"]
+    assert x + wide >= 1100.0 and y + high >= 580.0, "the map takes the camera's box in"
+    assert page.evaluate("() => document.querySelector('.acquisition.table').dataset.kept") == "yes"
+    view.stage(None)
+    assert until(lambda: page.evaluate(TABLE_MAP), lambda seen: seen["fov"] is None)["fov"] is None
+    assert not errors, errors
+
+
+def test_a_click_on_the_tables_map_moves_only_the_view(pages, viewers, stacks):
+    """The table has nothing to show: a click on one of its tiles takes the view there,
+    and Python is asked for nothing (the stage is never moved from the viewer)."""
+    view = viewers(ui="simple")
+    view.add(stacks[0], layer="shown")
+    library = Library(view)
+    library.plan(TABLE_PLACES)
+    asked = []
+    view.on_show(lambda *args: asked.append(args))
+    page, errors = _opened(pages, view, layers=2)
+    until(lambda: page.evaluate(TABLE_MAP))
+    page.click('.acquisition.table .tile-map .position[data-name="Tile 2"]')
+    time.sleep(0.5)
+    assert asked == []
+    assert not errors, errors
+
+
+def test_python_can_ask_the_page_to_unfold_the_tables_map(pages, viewers, stacks):
+    """View > Tile Overview opens the viewer with the table's map unfolded."""
+    view = viewers(ui="simple")
+    view.add(stacks[0], layer="shown")
+    library = Library(view)
+    library.plan(TABLE_PLACES)
+    page, errors = _opened(pages, view, layers=2)
+    page.click('.acquisition.table .fold')  # folded away by the operator
+    assert until(lambda: page.evaluate(TABLE_MAP), lambda seen: seen is None) is None
+    view.unfold("Acquisition table")
+    assert until(lambda: page.evaluate(TABLE_MAP)) is not None
+    assert not errors, errors
+
+
 # -- instead of a black picture: what the viewer is waiting for --------------------------------------
 
 

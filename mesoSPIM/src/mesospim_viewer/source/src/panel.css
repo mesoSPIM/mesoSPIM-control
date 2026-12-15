@@ -138,6 +138,9 @@ button.icon.off { color: var(--text-muted); }
 }
 .acquisition .badge.live { color: #56d364; border-color: #23633a; background: rgba(46, 160, 67, 0.16); }
 .acquisition .badge.paused { color: #e3b341; border-color: #6b5420; background: rgba(187, 128, 9, 0.15); }
+.acquisition .badge.planned { border-style: dashed; }
+.acquisition .table-icon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 28px; height: 26px; color: var(--text-muted); }
+.acquisition .table-icon svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; }
 .acquisition .remove, .acquisition .fold { width: 24px; height: 24px; color: var(--text-muted); }
 /* Taking an acquisition off the list sits right beside the arrow that folds it. So it
    is there only for the row the operator is on, and not one stray click away on every row. */
@@ -163,6 +166,14 @@ p.positions.hint { padding: 8px 10px; }
 .tile-map .position.framed rect { fill: rgba(47, 129, 247, 0.5); stroke: #58a6ff; stroke-width: 1.6; }
 .tile-map .chosen { fill: none; stroke: #58a6ff; stroke-width: 1.6; pointer-events: none; }
 .tile-map .in-view { fill: rgba(227, 179, 65, 0.07); stroke: #e3b341; stroke-width: 1.2; stroke-dasharray: 4 3; pointer-events: none; }
+/* Told apart by line and word, never by colour alone: the tiles of rows selected in the
+   acquisition table have a thick solid outline and say "selected"; the camera's field of
+   view is a long-dashed box that says "FOV"; tiles that are only planned are thin. */
+.tile-map .position.selected rect { stroke-width: 1; }
+.tile-map .selected-outline { fill: none; stroke: #ffffff; stroke-width: 3.2; pointer-events: none; }
+.tile-map .selected-label { fill: #ffffff; font-weight: 600; pointer-events: none; }
+.tile-map .fov { fill: rgba(255, 255, 255, 0.08); stroke: #ffffff; stroke-width: 1.8; stroke-dasharray: 7 4; pointer-events: none; }
+.tile-map .fov-label { fill: #ffffff; font-weight: 700; pointer-events: none; }
 .map-caption { display: flex; align-items: baseline; min-height: 15px; margin-top: 6px; font-size: 11px; color: var(--text-muted); }
 .map-caption .said { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
 .map-caption .said.hint { color: var(--text-muted); }

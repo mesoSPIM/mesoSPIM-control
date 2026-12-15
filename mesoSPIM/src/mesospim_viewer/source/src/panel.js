@@ -49,6 +49,7 @@ const ICONS = {
   open: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
   help: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7"/><path d="M12 17h.01"/></svg>',
   fit: '<svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>',
+  table: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 9.5h18M3 15h18M9 4v16M15 4v16"/></svg>',
 };
 
 function element(tag, className, text) {
@@ -89,6 +90,9 @@ function imageLayers(viewer) {
 // The selected acquisition: its channels are the ones shown, and its positions
 // are folded out (one acquisition's at a time, `open`), unless folded away.
 export const selection = { name: null, open: null, listeners: [] };
+// The names of the entries that are the microscope's acquisition table (`table` in
+// Python's list): a map of the tiles planned, with no image data and no channels.
+const planned = new Set();
 
 function select(name, open = name) {
   if (selection.name === name && selection.open === open) return;
@@ -139,6 +143,14 @@ function loadButtons(post) {
 
 /** What the line under an acquisition's name says. */
 function lineOf(entry) {
+  if (entry.table) {
+    const count = Array.isArray(entry.positions) ? entry.positions.length : 0;
+    const chosen = Array.isArray(entry.positions) ? entry.positions.filter((one) => one.selected === true).length : 0;
+    const parts = [count === 1 ? "1 position planned" : `${count} positions planned`];
+    if (chosen) parts.push(`${chosen} selected`);
+    if (Array.isArray(entry.channels) && entry.channels.length) parts.push(entry.channels.join(", "));
+    return parts.join(SEPARATOR);
+  }
   if (entry.live) {
     // Between two stacks the microscope says nothing: how many positions are done, then.
     let where = entry.note ?? "";
@@ -280,7 +292,8 @@ function acquisitionsCard(viewer, post) {
   };
   const pick = (entry, position = null) => {
     select(entry.name);
-    if (!entry.shown) post("/api/show", { name: entry.name, visible: true });
+    // The acquisition table has nothing to show: the view only goes to where its tiles lie.
+    if (!entry.shown && !entry.table) post("/api/show", { name: entry.name, visible: true });
     wanted = { name: entry.name, position, until: performance.now() + GO_WITHIN_MS };
     go();
     // The list is told of a new acquisition just before its layers are put on screen, so
@@ -304,19 +317,29 @@ function acquisitionsCard(viewer, post) {
       box.classList.toggle("selected", selection.name === entry.name);
       const open = selection.open === entry.name;
       box.classList.toggle("open", open);
+      box.classList.toggle("table", entry.table === true);
       const bar = element("div", "bar");
-      const eye = iconButton(entry.shown ? "eye" : "eyeOff", entry.shown ? "Hide this acquisition" : "Show this acquisition");
-      eye.classList.add("eye");
-      eye.classList.toggle("off", !entry.shown);
-      eye.addEventListener("click", (event) => {
-        event.stopPropagation();
-        post("/api/show", { name: entry.name, visible: !entry.shown });
-      });
+      let eye;
+      if (entry.table) {
+        // Nothing to show or hide: the table's tiles are only drawn on its map.
+        eye = element("span", "eye table-icon");
+        eye.innerHTML = ICONS.table;
+        eye.title = "The tiles of the acquisition table, as planned";
+      } else {
+        eye = iconButton(entry.shown ? "eye" : "eyeOff", entry.shown ? "Hide this acquisition" : "Show this acquisition");
+        eye.classList.add("eye");
+        eye.classList.toggle("off", !entry.shown);
+        eye.addEventListener("click", (event) => {
+          event.stopPropagation();
+          post("/api/show", { name: entry.name, visible: !entry.shown });
+        });
+      }
       const text = element("div", "text");
       const name = element("span", "name", entry.name);
       name.title = entry.name; // in full, for a name too long for its two lines
       text.append(name, element("span", "sub", lineOf(entry)));
-      const badge = entry.paused ? element("span", "badge paused", "Paused")
+      const badge = entry.table ? element("span", "badge planned", "Planned")
+        : entry.paused ? element("span", "badge paused", "Paused")
         : entry.live ? element("span", "badge live", "Live") : element("span", "badge saved", "Saved");
       bar.append(eye, text, badge);
       if (entry.removable) {
@@ -388,6 +411,20 @@ function acquisitionsCard(viewer, post) {
     mapper.hover(pointed !== null && pointed.name === selection.open ? pointed.position : null);
     outline();
   };
+  /** Where the microscope's camera looks, drawn on the maps; and an entry to unfold, when
+   * Python asks (View > Tile Overview). */
+  let unfolded = 0;
+  card.setStage = (stage) => {
+    mapper.setFov(stage?.fov ?? null);
+    const unfold = stage?.unfold;
+    if (unfold && unfold.count > unfolded) {
+      unfolded = unfold.count;
+      if (unfold.name) {
+        select(unfold.name, unfold.name);
+        list.querySelector(`.acquisition.open`)?.scrollIntoView?.({ block: "nearest" });
+      }
+    }
+  };
   let drawn = null; // the list as it was last given, to tell a new one from the same again
   card.setAcquisitions = (next) => {
     // Python sends the list with every scene, changed or not. Drawing it anew each time
@@ -400,6 +437,8 @@ function acquisitionsCard(viewer, post) {
     }
     drawn = given;
     entries = next;
+    planned.clear();
+    for (const entry of entries) if (entry.table) planned.add(entry.name);
     const names = entries.map((entry) => entry.name);
     // A run that starts is the one to look at: it is selected, and opened.
     const started = entries.find((entry) => entry.live && !entry.paused && !wasLive.has(entry.name));
@@ -815,7 +854,8 @@ function channelsCard(viewer, contrast) {
       section.remove();
       sections.delete(group);
     }
-    const only = listed ? selection.name : null;
+    // With the acquisition table selected, which has no channels, every channel is listed.
+    const only = listed && !planned.has(selection.name) ? selection.name : null;
     of.textContent = only ?? "";
     of.hidden = only === null;
     card.hidden = groups.size === 0 && only === null;
@@ -1305,8 +1345,13 @@ export function mountPanel(viewer, { fit, live, framing, following, acquiring, p
     location,
     setAcquisitions(acquisitions) {
       parts.acquisitions.setAcquisitions(acquisitions);
-      parts.channels.setListed(acquisitions.length > 0);
-      empty.setAcquisitions(acquisitions);
+      // The acquisition table is listed for its map: it holds no data to show.
+      const data = acquisitions.filter((entry) => !entry.table);
+      parts.channels.setListed(data.length > 0);
+      empty.setAcquisitions(data);
+    },
+    setStage(stage) {
+      parts.acquisitions.setStage(stage);
     },
     setUi(ui) {
       parts.load.setUi(ui);

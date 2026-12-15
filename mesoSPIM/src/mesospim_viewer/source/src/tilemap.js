@@ -16,6 +16,12 @@
  * acquisition, without moving the view. Dragging the picture still moves it:
  * only a press and release in one place is a click.
  *
+ * Two more things are drawn on it, told by Python: where the microscope's camera
+ * looks now, a dashed box named "FOV" that follows the stage, and the tiles of the
+ * rows selected in the acquisition table, each with a thick outline and the word
+ * "selected". Neither is told apart by colour alone: the operator may not see it.
+ * The map grows to take the camera's box in when it lies beside the tiles.
+ *
  * Nothing here knows about acquisitions as such. The panel (panel.js) hands
  * over the positions and is told what was pointed at or clicked.
  *
@@ -39,15 +45,29 @@ function svg(tag, attributes = {}) {
 
 const hasPlace = (position) => Array.isArray(position.um?.x) && Array.isArray(position.um?.y);
 
-/** What a position's state reads as: "acquired", "acquiring", "next", "1 of 2 channels". */
+/** What a position's state reads as: "acquired", "acquiring", "next", "1 of 2 channels",
+ * and "selected" for a tile whose row is selected in the acquisition table. */
 export function stateWords(position, channels) {
-  if (!position.state) return "";
   const words = {
     done: "acquired", now: "acquiring", next: "next",
     part: `${position.acquired ?? 0} of ${channels || "?"} channels`,
   };
-  return words[position.state] ?? position.state;
+  const state = position.state ? words[position.state] ?? position.state : "";
+  return [state, position.selected === true ? "selected" : ""].filter(Boolean).join(" · ");
 }
+
+/** A word written across a box of the map, sized to the box: "FOV", "selected". */
+function mark(text, className, box, share) {
+  const size = Math.max(Math.min(box.width * share, box.height * 0.3), 1e-6);
+  const label = svg("text", {
+    class: className, x: box.x + box.width / 2, y: box.y + box.height / 2, "font-size": size,
+    "text-anchor": "middle", "dominant-baseline": "central",
+  });
+  label.textContent = text;
+  return label;
+}
+
+const isPlace = (fov) => Array.isArray(fov?.x) && Array.isArray(fov?.y) && fov.x[1] > fov.x[0] && fov.y[1] > fov.y[0];
 
 /**
  * Makes the map of one acquisition's positions, anew whenever the panel draws
@@ -57,6 +77,29 @@ export function stateWords(position, channels) {
 export function tileMapper(viewer) {
   let current = null; // the map on the page: { cells, inView, bounds, caption, say }
   let pending = 0;
+  let fov = null; // where the camera looks: { x: [low, high], y: [low, high] } in micrometres, or null
+
+  /** The camera's box on the map that is on the page, and the map's extent taking it in. */
+  const drawFov = () => {
+    if (current === null || !current.root.isConnected) return;
+    const { drawing, tiles, fovBox, fovLabel } = current;
+    const shown = isPlace(fov);
+    const x = shown ? [Math.min(tiles.x[0], fov.x[0]), Math.max(tiles.x[1], fov.x[1])] : tiles.x;
+    const y = shown ? [Math.min(tiles.y[0], fov.y[0]), Math.max(tiles.y[1], fov.y[1])] : tiles.y;
+    const wide = Math.max(x[1] - x[0], 1e-6);
+    const high = Math.max(y[1] - y[0], 1e-6);
+    const margin = Math.max(wide, high) * 0.02;
+    current.bounds = { x, y };
+    current.margin = margin;
+    drawing.setAttribute("viewBox", `${x[0] - margin} ${y[0] - margin} ${wide + 2 * margin} ${high + 2 * margin}`);
+    fovBox.setAttribute("visibility", shown ? "visible" : "hidden");
+    fovLabel.setAttribute("visibility", shown ? "visible" : "hidden");
+    if (!shown) return;
+    const box = { x: fov.x[0], y: fov.y[0], width: fov.x[1] - fov.x[0], height: fov.y[1] - fov.y[0] };
+    for (const [name, value] of Object.entries(box)) fovBox.setAttribute(name, value);
+    const label = mark("FOV", "fov-label", box, 0.3);
+    for (const name of ["x", "y", "font-size"]) fovLabel.setAttribute(name, label.getAttribute(name));
+  };
 
   const frameView = () => {
     pending = 0;
@@ -96,26 +139,22 @@ export function tileMapper(viewer) {
 
   return {
     /**
-     * The map of `positions` (each `{ name, um, state }`), or null when none of them has
-     * a place yet. `marked` is the name of the position that is selected; `onHover` and
-     * `onPick` are told the position pointed at (or null) and the one clicked.
+     * The map of `positions` (each `{ name, um, state, selected }`), or null when none of
+     * them has a place yet. `marked` is the name of the position that is selected in the
+     * map; `selected` positions are those of rows selected in the acquisition table.
+     * `onHover` and `onPick` are told the position pointed at (or null) and the one clicked.
      */
     build(positions, { marked, channels, note, onHover, onPick }) {
       const placed = positions.filter(hasPlace);
       if (placed.length === 0) return null;
       const xs = placed.flatMap((one) => one.um.x);
       const ys = placed.flatMap((one) => one.um.y);
-      const bounds = { x: [Math.min(...xs), Math.max(...xs)], y: [Math.min(...ys), Math.max(...ys)] };
-      const wide = Math.max(bounds.x[1] - bounds.x[0], 1e-6);
-      const high = Math.max(bounds.y[1] - bounds.y[0], 1e-6);
-      const margin = Math.max(wide, high) * 0.02;
+      const tiles = { x: [Math.min(...xs), Math.max(...xs)], y: [Math.min(...ys), Math.max(...ys)] };
 
       const root = document.createElement("div");
       root.className = "positions tile-map";
-      const drawing = svg("svg", {
-        viewBox: `${bounds.x[0] - margin} ${bounds.y[0] - margin} ${wide + 2 * margin} ${high + 2 * margin}`,
-        preserveAspectRatio: "xMidYMid meet",
-      });
+      // Its extent is set by drawFov, which takes the camera's box in.
+      const drawing = svg("svg", { preserveAspectRatio: "xMidYMid meet" });
       // The page's own words for the map, for someone who cannot see it.
       drawing.setAttribute("role", "group");
       drawing.setAttribute("aria-label", `Map of ${placed.length} positions`);
@@ -170,6 +209,7 @@ export function tileMapper(viewer) {
         cell.dataset.name = position.name;
         if (position.state) cell.dataset.state = position.state;
         cell.classList.toggle("framed", position.name === marked);
+        cell.classList.toggle("selected", position.selected === true);
         const box = svg("rect", drawnAt.get(position.name));
         const title = svg("title", { class: "label" });
         title.textContent = position.name;
@@ -187,13 +227,38 @@ export function tileMapper(viewer) {
       // edges do not run over it. The cells themselves keep their order.
       const chosen = placed.find((one) => one.name === marked);
       if (chosen) drawing.appendChild(svg("rect", { class: "chosen", ...drawnAt.get(chosen.name) }));
+      // The tiles of the rows selected in the acquisition table: a thick outline on top,
+      // and the word, so that they are told from the others without colour.
+      for (const position of placed.filter((one) => one.selected === true)) {
+        const box = drawnAt.get(position.name);
+        drawing.appendChild(svg("rect", { class: "selected-outline", ...box }));
+        drawing.appendChild(mark("selected", "selected-label", box, 0.16));
+      }
+      const fovBox = svg("rect", { class: "fov", visibility: "hidden" });
+      const fovLabel = svg("text", {
+        class: "fov-label", visibility: "hidden", "text-anchor": "middle", "dominant-baseline": "central",
+      });
+      fovLabel.textContent = "FOV";
       const inView = svg("rect", { class: "in-view", visibility: "hidden" });
-      drawing.appendChild(inView);
+      drawing.append(fovBox, fovLabel, inView);
       root.append(drawing, caption);
-      current = { root, cells, inView, bounds, margin, say, byName: new Map(placed.map((one) => [one.name, one])) };
+      current = {
+        root, drawing, cells, inView, fovBox, fovLabel, tiles, bounds: tiles, margin: 0, say,
+        byName: new Map(placed.map((one) => [one.name, one])),
+      };
+      drawFov();
       say(null);
       later();
       return root;
+    },
+    /** Where the microscope's camera looks now, or null: drawn on the map on the page,
+     * and on every map made from now on. */
+    setFov(place) {
+      const next = isPlace(place) ? { x: [...place.x], y: [...place.y] } : null;
+      if (JSON.stringify(next) === JSON.stringify(fov)) return;
+      fov = next;
+      drawFov();
+      later();
     },
     /** Light up the cell of the position pointed at (in the map or in the picture), or none. */
     hover(name) {

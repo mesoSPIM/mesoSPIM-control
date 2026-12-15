@@ -29,8 +29,12 @@ The application has five main windows:
      - Live camera preview with auto-range intensity scaling.
    * - **Acquisition Manager**
      - Build, edit, and run multi-position / multi-channel acquisition lists.
-   * - **Tile overview window**
-     - Overview of tile positions and overlaps.
+   * - **Tile Overview** (View menu)
+     - Opens the Volume Viewer with the map of the acquisition table: the
+       tiles planned and their overlap, the camera's field of view (dashed,
+       "FOV") and the rows selected in the table (thick outline,
+       "selected"). Without PyQtWebEngine, the old Tile Overview window
+       opens instead.
    * - **Webcam window**
      - Optional USB webcam feed for sample monitoring (configurable in
        ``ui_options``).
