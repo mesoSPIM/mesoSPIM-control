@@ -212,6 +212,7 @@ UI appearance and button visibility.
        'window_pos': (0, 0),           # top-left corner of the main window
        'usb_webcam_ID': 0,             # None to disable
        'flip_auto_LR_illumination': False,
+       'volume_viewer_autostart': True,  # open the Volume Viewer at Run; False: never; missing: ask
    }
 
 logging_level

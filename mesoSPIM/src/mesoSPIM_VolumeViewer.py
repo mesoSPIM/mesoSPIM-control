@@ -157,15 +157,29 @@ def open_window(main_window):
     return window
 
 
-def offer_window(main_window) -> None:
-    """Ask the operator, who has just pressed a Run button, whether to open the Volume
-    Viewer for the acquisition that is about to start, and open it on Yes.
+def autostart(cfg) -> bool | None:
+    """Config ``ui_options['volume_viewer_autostart']``: whether the Volume Viewer opens
+    by itself when the operator starts an acquisition (True), never does (False), or the
+    operator is asked (None: the entry is missing, or neither True nor False)."""
+    options = getattr(cfg, 'ui_options', None)
+    value = options.get('volume_viewer_autostart') if isinstance(options, dict) else None
+    return value if isinstance(value, bool) else None
 
-    Nothing is asked when the window is open already, when PyQtWebEngine is not
-    installed (there is then nothing to offer), or when the operator ticked
-    "Don't ask again" earlier in this session. The acquisition starts whatever the answer.
+
+def offer_window(main_window) -> None:
+    """Open the Volume Viewer for the acquisition the operator is about to start, by
+    pressing a Run button: by itself, or not at all, where the configuration says so
+    (:func:`autostart`); otherwise the operator is asked, and it opens on Yes.
+
+    Nothing is done when the window is open already, or when PyQtWebEngine is not
+    installed (there is then nothing to offer). Nothing is asked when the operator
+    ticked "Don't ask again" earlier in this session. The acquisition starts whatever
+    the answer. The View menu opens the viewer whatever the configuration says.
     """
-    if getattr(main_window, 'volume_viewer_dont_ask', False):
+    automatic = autostart(getattr(main_window, 'cfg', None))
+    if automatic is False:
+        return
+    if automatic is None and getattr(main_window, 'volume_viewer_dont_ask', False):
         return
     window = getattr(main_window, 'volume_viewer_window', None)
     if window is not None and window.isVisible():
@@ -173,6 +187,9 @@ def offer_window(main_window) -> None:
     try:
         from PyQt5 import QtWebEngineWidgets  # noqa: F401
     except ImportError:
+        return
+    if automatic:
+        open_window(main_window)
         return
     yes, dont_ask = _ask(main_window)
     if dont_ask:

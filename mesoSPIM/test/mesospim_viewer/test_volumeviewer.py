@@ -18,9 +18,11 @@ import pytest
 
 pytest.importorskip("PyQt5", reason="mesoSPIM_VolumeViewer is part of the PyQt5 application")
 
+from mesoSPIM.src import mesoSPIM_VolumeViewer  # noqa: E402
 from mesoSPIM.src.mesoSPIM_VolumeViewer import (  # noqa: E402
     Feed,
     acquisition_folder,
+    autostart,
     close_window,
     describe_stack,
     offer_window,
@@ -566,3 +568,25 @@ def test_closing_mesospim_closes_the_volume_viewer_with_it():
 def test_closing_mesospim_with_no_volume_viewer_open_is_fine():
     close_window(SimpleNamespace())
     close_window(SimpleNamespace(volume_viewer_window=None))
+
+
+# -- opening by itself at Run ------------------------------------------------------------------
+
+
+def test_the_configuration_says_whether_the_viewer_opens_at_run():
+    assert autostart(None) is None and autostart(SimpleNamespace(ui_options={})) is None
+    assert autostart(SimpleNamespace(ui_options={"volume_viewer_autostart": True})) is True
+    assert autostart(SimpleNamespace(ui_options={"volume_viewer_autostart": False})) is False
+    assert autostart(SimpleNamespace(ui_options={"volume_viewer_autostart": "yes"})) is None
+
+
+@pytest.mark.parametrize("setting, opened, asked", [(True, 1, 0), (False, 0, 0), (None, 1, 1)])
+def test_at_run_the_viewer_opens_by_itself_not_at_all_or_after_asking(monkeypatch, setting, opened, asked):
+    calls = {"open": 0, "ask": 0}
+    monkeypatch.setattr(mesoSPIM_VolumeViewer, "open_window", lambda _: calls.__setitem__("open", calls["open"] + 1))
+    monkeypatch.setattr(mesoSPIM_VolumeViewer, "_ask",
+                        lambda _: (calls.__setitem__("ask", calls["ask"] + 1), (True, False))[1])
+    options = {} if setting is None else {"volume_viewer_autostart": setting}
+    main_window = SimpleNamespace(cfg=SimpleNamespace(ui_options=options))
+    offer_window(main_window)
+    assert (calls["open"], calls["ask"]) == (opened, asked)
