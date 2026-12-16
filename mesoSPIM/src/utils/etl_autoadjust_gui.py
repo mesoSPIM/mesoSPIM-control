@@ -203,8 +203,9 @@ def caption_blocks(result, arms_run):
          "px around the beam, the full image width), as the Optimizer's autofocus (Royer et al. 2016); higher is "
          "sharper, independent of the laser power. Small bright spots (particles in the beam) are clipped first. "
          "ETL ramp off (static beam). Search: coarse steps (250 um at 2x, x 2 / zoom), then the vertex of a "
-         "Gaussian through the sharpest point and its neighbours, then a least-squares Gaussian through the points "
-         "above half the peak (7-10 images). Plotted: the metric / its peak; F - best F = 0 is the focus found. "
+         "Gaussian through the sharpest point and its neighbours, then at least 5 points around the peak and a cubic "
+         "smoothing spline through all of them (smoothness by generalized cross-validation): its peak is the best F "
+         "(5-10 images). Dots: the metric / its peak, measured; dashed: the spline; F - best F = 0 is the focus found. "
          + (f"F stored: {arms_run[0]} arm." if job.get('focus', True)
             else "F: not optimized, not moved, not saved (switched off).")),
         ("ETL offset: waist to the image middle.",
@@ -420,7 +421,10 @@ def report_figure(result):
             col = f"C{keys.index((c['zoom'], c['laser'])) % 10}"
             if len(c['focus_curve']):
                 f, w = np.array(c['focus_curve'], dtype=float).T
-                a1.plot(f - c['f_um'], w, color=col, label=name, **line)
+                a1.plot(f - c['f_um'], w, color=col, label=name, ls='none', marker='o', ms=4)   # measured
+                if c.get('focus_fit'):   # the smoothing spline whose peak is the best F
+                    f, w = np.array(c['focus_fit'], dtype=float).T
+                    a1.plot(f - c['f_um'], w, color=col, ls='--', lw=1.3)
             else:   # F optimization was off
                 a1.plot([], [], color=col, label=f'{name}: F not optimized (switched off)', **line)
             v, x = np.array(c['offset_curve'], dtype=float).T
@@ -471,7 +475,12 @@ def report_figure(result):
             for side in ('top', 'right'):
                 ax.spines[side].set_visible(False)
         if mine:
-            a1.legend(fontsize=7, frameon=False)
+            h, l = a1.get_legend_handles_labels()
+            if any(c.get('focus_fit') for c in mine):   # what the marks mean, in grey
+                h += [a1.plot([], [], ls='none', marker='o', ms=4, color='0.4')[0],
+                      a1.plot([], [], ls='--', lw=1.3, color='0.4')[0]]
+                l += ['measured', 'smoothing spline (peak: best F)']
+            a1.legend(h, l, fontsize=7, frameon=False)
             for axx in (aro, ara):
                 if axx.get_legend_handles_labels()[0]:
                     lo, hi = axx.get_ylim()     # the legend goes above the data
