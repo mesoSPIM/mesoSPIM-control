@@ -3,8 +3,8 @@
 For each zoom, arm (Left, Right) and laser the routine
 1. with the ETL amplitude at 0, finds the ETL offset that puts the beam waist in the middle of the image
    (the waist position is linear in the offset: a line fit, 2-4 images),
-2. focuses the detection (F) on the beam: the sharpest image within +/- F_RANGE_UM, by the DCT Shannon entropy
-   (focus_metric(), as the Optimizer's autofocus; 7-10 images),
+2. focuses the detection (F) on the beam: the F where the static beam is narrowest (beam_width(); its square is
+   a parabola in F, so 3 images give the focus even 1 mm away; 4-6 images of one snap),
 3. with the ETL sweep running, solves offset and amplitude from the waist TRACKING ERROR: three images, at the
    offset and at +/- a known step dV. For a Gaussian beam FWHM^2 = w0^2 + s^2 e^2 (e: distance of the waist from
    the exposed line), so the differences of FWHM^2 between the three images give e along the whole image, with
@@ -41,10 +41,8 @@ import threading
 import numpy as np
 from scipy.optimize import linprog
 from scipy.ndimage import median_filter, uniform_filter1d
-from scipy.interpolate import make_smoothing_spline
 
 from .beam_profile_gui_qt import analyse_beam, saturation, ASLM_UNIFORMITY_MAX
-from .optimization import shannon_dct
 from .channel_settings import read_channel_settings, write_channel_settings
 
 logger = logging.getLogger(__name__)
@@ -54,24 +52,15 @@ F_RANGE_UM = 2000.0          # F search range around the start position, +/-
 F_STEP_UM = 250.0            # coarse focus step at 2x zoom (x 2 / magnification at other zooms, F_STEP_LIMITS_UM)
 F_STEP_LIMITS_UM = (50.0, 250.0)
 F_TOL_UM = 10.0              # peak steps stop when the vertex is this close to a measured F
-F_MAX_STEPS = 4
-FOCUS_ROI_HALF_PX = 128      # focus metric: rows of the beam +/- this, the full image width
-FOCUS_WIDTH_RATIO = 1.3      # focus search on the beam width (1/FWHM^2, narrowest beam) once it changes this much (max/min)
-FOCUS_WIDTH_MAX_FOV = 0.05   # ... and the narrowest beam is below this fraction of the field of view (a real beam width)
-FOCUS_SEGMENTS = 8           # the metric: median over the middle 3 of this many segments along the beam (see focus_metric())
-FOCUS_DESPIKE_PX = 31        # focus metric on the running median along the beam: spots shorter than ~half this drop out
-FOCUS_GAIN_MIN = 1.5         # the metric at the best F must be this x its lowest value seen, else "no focus found"
-FOCUS_SPLINE_MIN_PTS = 5     # the peak is fitted with a smoothing spline: at least this many points (added near the peak)
-FOCUS_NEIGHBOUR_MIN = 0.7    # a measured neighbour of the sharpest point below this x its metric: the peak is narrower than
-                             # the spacing there, so the midpoint is measured (5x benchtop: 1.0 at the best F, 0.41 and 0.36
-                             # one 100 um step away; the spline peak was then only known to about +/- 50 um)
-FOCUS_REFINE_MIN_UM = 20.0   # ... down to this spacing
-FOCUS_REFINE_MAX = 4         # at most this many such extra images
+F_MAX_STEPS = 8              # focus: at most this many images after the first three
+F_JUMP_STEPS = 3.0           # ... none further than this many coarse steps outside the F measured so far
+FOCUS_SEGMENTS = 8           # focus: beam width per segment along the beam, the narrowest counts (beam_width())
+FOCUS_NEAR = 2.0             # the best F is fitted on the points whose width is within this x the narrowest
+FOCUS_FRAMES = 1             # snaps per focus image (the width is from medians along the beam: particles drop out)
 FINE_STEP = 0.5              # final focus fine-tune (sweep running, smallest median FWHM): step = this x the coarse step
 FINE_MAX_EXTEND = 6          # ... outwards at most this many steps while the narrowest beam is at an end
-FINE_MAX_EXTEND_WEAK = 10    # ... when the sharpness had no clear peak (a faint beam far out of focus)
 FINE_GAIN_MIN = 1.1          # ... used only if the widest measured beam is this x the narrowest (else the F of the
-                             # sharpness peak stays: at low zoom the beam hardly changes over the depth of focus)
+                             # static-beam focus stays: at low zoom the beam hardly changes over the depth of focus)
 CHECK_F_UM = (500.0, 1000.0)   # beam check: also look at the start F +/- these before handing back to the GUI
 OFFSET_RANGE_V = (1.0, 4.0)  # allowed ETL offsets (amplitude 0)
 OFFSET_GAIN_RATIO = 3.0      # offset step: a fitted waist travel per volt this far (or of the other sign) from the last laser's -> that one
@@ -182,78 +171,43 @@ def measure(img, px_um):
     return res
 
 
-def focus_metric(img, row=None):
-    """Image sharpness for the detection focus: the normalized Shannon entropy of the 2D DCT (Royer et al. 2016,
-    as the Optimizer's autofocus, utils/optimization.shannon_dct) of the beam rows, row +/- FOCUS_ROI_HALF_PX over
-    the full width (row: the beam axis; None: the brightest row of the middle columns). Higher is sharper,
-    independent of the laser power. Computed on the running median along the beam (FOCUS_DESPIKE_PX): the beam
-    changes slowly along its axis, so its cross-section, which the focus sharpens, is kept, while small bright
-    spots (particles stuck in the beam, which the median of the snaps keeps) drop out - DCT entropy rates any sharp
-    structure as focus, and one such spot on the beam doubled it in a defocused image. Larger particles: the metric
-    is the median over the 3 middle of FOCUS_SEGMENTS segments along the beam. Returns (metric, row).
+def beam_width(img, px_um):
+    """Width (um) of the static beam at its narrowest, for the detection focus, or None if no beam is seen.
+    Per segment along the beam (FOCUS_SEGMENTS): the profile across the beam is the median along the beam
+    (noise and particles drop out), its width the equivalent width, area / peak, over the rows around the peak
+    above 5 % of it (no fit: it also holds for a beam hundreds of um wide). The narrowest segment counts: the
+    waist, where the beam's own width is smallest and the defocus blur shows best.
 
-    Not the beam FWHM: at low zoom the static beam is about as short as the 32 column bins of measure(), so its
-    minimum FWHM is mostly the beam's own divergence and changes little with the focus (2x benchtop, 2026-12-16)."""
-    a = np.asarray(img, dtype=float)
-    H, W = a.shape
-    if row is None:
-        prof = np.median(a[:, max(0, W // 2 - 64):W // 2 + 64], axis=1)
-        row = int(np.argmax(uniform_filter1d(prof, 9)))
-    roi = a[max(0, row - FOCUS_ROI_HALF_PX):min(H, row + FOCUS_ROI_HALF_PX)]
-    roi = median_filter(roi - np.median(roi), size=(1, FOCUS_DESPIKE_PX), mode='mirror')   # along the beam; mirror: an edge spot is not repeated
-    # the median over the 3 middle segments along the beam: the offset step centres the waist there, and at 5x and
-    # above only the waist region carries focus information (outside it the static beam is wide anyway); a particle
-    # in one segment drops out (5x benchtop, Left: one at the image edge made a defocused image the sharpest)
-    segs = np.array_split(roi, FOCUS_SEGMENTS, axis=1)
-    mid = FOCUS_SEGMENTS // 2
-    return float(np.median([shannon_dct(q) for q in segs[mid - 1:mid + 2]])), row
-
-
-def focus_refine_points(pts, f_lo=-np.inf, f_hi=np.inf):
-    """The F to measure next around a peak that is sharper than the point spacing: the midpoint between the
-    sharpest point and each measured neighbour whose metric is below FOCUS_NEIGHBOUR_MIN x the peak, while that gap
-    is wider than FOCUS_REFINE_MIN_UM. [] when the peak is resolved. pts: [(F, metric)]."""
-    pts = sorted(pts)
-    i = max(range(len(pts)), key=lambda j: pts[j][1])
-    f0, top = pts[i]
+    Detection defocus adds in quadrature, width^2 = w0^2 + (k (F - F0))^2: a parabola in F with one minimum, near
+    focus and far from it. On the saved focus images of the benchtop (2026-12-16, 2x and 5x, 3 lasers, both arms)
+    its vertex repeated within 3 um between runs, and it fell steadily over the 1 mm where the DCT Shannon
+    sharpness used before rose 5x (a faint, defocused beam is noise, which that entropy rates as sharp)."""
     out = []
-    for j in (i - 1, i + 1):
-        if 0 <= j < len(pts) and pts[j][1] < FOCUS_NEIGHBOUR_MIN * top and abs(pts[j][0] - f0) > FOCUS_REFINE_MIN_UM:
-            f = round((f0 + pts[j][0]) / 2, 1)
-            if f_lo <= f <= f_hi:
-                out.append(f)
-    return out
+    for q in np.array_split(np.asarray(img, dtype=float), FOCUS_SEGMENTS, axis=1):
+        p = np.median(q, axis=1)
+        p = p - np.median(p)
+        sm = uniform_filter1d(p, 3)
+        i = int(np.argmax(sm))
+        if sm[i] <= 5 * (1.4826 * np.median(np.abs(p)) + 1e-9):
+            continue
+        low = sm <= 0.05 * sm[i]
+        lo = i - int(np.argmax(low[i::-1])) if low[:i + 1].any() else 0
+        hi = i + int(np.argmax(low[i:])) if low[i:].any() else len(p) - 1
+        out.append(p[lo:hi + 1].sum() / sm[i])
+    return float(min(out)) * px_um if len(out) >= 2 else None
 
 
-def focus_peak(pts):
-    """(F at the peak of the focus metric, the fitted curve [(F, metric)] or None). A cubic smoothing spline through
-    all points, its smoothness chosen by generalized cross-validation (scipy make_smoothing_spline): no peak shape is
-    assumed, and a flat or skewed top is followed. Its maximum is taken between the neighbours of the best measured
-    point. With fewer than FOCUS_SPLINE_MIN_PTS points, or if the spline fails: the vertex of a Gaussian (parabola in
-    log) through the points above half the peak, if among them; else the best measured point. On the simulated rig
-    (40 searches, random starts) the spline was 2.8 um rms off the true focus, the Gaussian 5.3 um."""
+def focus_fit(pts, near=True):
+    """(F at the vertex, coefficients in F - mean F) of the parabola through width^2, or None if it has no minimum.
+    pts: [(F, width)]. near: only the points within FOCUS_NEAR x the narrowest (at least 3), else all, weighted
+    1 / width^2 (the same relative error for narrow and wide beams)."""
     pts = sorted(pts)
     x, y = np.array(pts, dtype=float).T
-    i = int(np.argmax(y))
-    lo, hi = x[max(i - 1, 0)], x[min(i + 1, len(x) - 1)]
-    if len(x) >= FOCUS_SPLINE_MIN_PTS:
-        try:
-            spl = make_smoothing_spline(x, y)
-            g = np.linspace(lo, hi, 1001)
-            curve = np.linspace(x[0], x[-1], 201)
-            return float(g[np.argmax(spl(g))]), list(zip(curve, spl(curve)))
-        except (ValueError, np.linalg.LinAlgError) as e:
-            logger.debug(f'ETL autoadjust: focus spline failed ({e}), Gaussian instead')
-    top = y[i]
-    near = [(a, -np.log(b)) for a, b in pts if b >= top / 2]
-    fit = _vertex(near) if len(near) >= 3 else None
-    if fit and min(a for a, _ in near) <= fit[0] <= max(a for a, _ in near):
-        # the curve too, for the report: the Gaussian (parabola in log) through the points above half the peak
-        nx, ny = np.array(near).T
-        k = np.polyfit(nx, ny, 2)
-        curve = np.linspace(nx.min(), nx.max(), 201)
-        return float(fit[0]), list(zip(curve, np.exp(-np.polyval(k, curve))))
-    return float(x[i]), None
+    if near and (y <= FOCUS_NEAR * y.min()).sum() >= 3:
+        x, y = x[y <= FOCUS_NEAR * y.min()], y[y <= FOCUS_NEAR * y.min()]
+    x0 = x.mean()
+    fit = _vertex(list(zip(x - x0, y ** 2)), w=1.0 / y ** 2)
+    return (fit[0] + x0, fit[2], x0, (x.min(), x.max())) if fit else None
 
 
 def _vertex(pts, w=None):
@@ -360,14 +314,14 @@ class Calibrator:
         if self.abort.is_set():
             raise Aborted('Aborted by the user.')
 
-    def image(self):
-        """Median of N_FRAMES snaps; halves the intensity and retakes while the BEAM is saturated: at least
+    def image(self, n=None):
+        """Median of n (N_FRAMES) snaps; halves the intensity and retakes while the BEAM is saturated: at least
         SATURATED_MIN_PX pixels at full scale in the median image. A bright particle drifting through the beam
         saturates a few pixels of one frame only, and must not dim the laser (on the benchtop two such particles
         took it from 33 to 8 %, and the defocused beam of the first image was then too faint to be found)."""
         while True:
             self.check_abort()
-            frames = [self.rig.snap() for _ in range(N_FRAMES)]
+            frames = [self.rig.snap() for _ in range(n or N_FRAMES)]
             med = np.median(np.stack(frames), axis=0)
             saturated, _, n = saturation(med.astype(frames[0].dtype))
             if not (saturated and n >= SATURATED_MIN_PX):
@@ -378,7 +332,7 @@ class Calibrator:
             self.say(f'saturated, laser intensity -> {self.intensity} %')
             self.rig.set_intensity(self.intensity)
 
-    def save_focus_image(self, label, f, img, r, metric=np.nan):
+    def save_focus_image(self, label, f, img, width):
         """Diagnosis (job['focus_images_dir']): the image as 16-bit TIFF, <zoom>_<laser>_<arm>_F<F>um.tif, and a
         row in focus.csv (img None: the row of the best F). A failure is logged and does not stop the run."""
         if not self.focus_dir:
@@ -391,15 +345,14 @@ class Calibrator:
             new = not os.path.isfile(csv)
             with open(csv, 'a') as out:
                 if new:
-                    out.write('channel;F_um;focus_metric;min_fwhm_um;min_x_um;max_fwhm_um;laser_intensity_pct;file\n')
+                    out.write('channel;F_um;beam_width_um;laser_intensity_pct;file\n')
                 if img is None:
-                    out.write(f'{label};{f:.1f};best F;;;;;;\n')
+                    out.write(f'{label};{f:.1f};best F;;\n')
                     return
                 tifffile.imwrite(os.path.join(self.focus_dir, name),
                                  np.clip(np.rint(img), 0, 65535).astype(np.uint16))
-                stats = (f"{r['min_fwhm_um']:.2f};{r['min_x_um']:.0f};{r['max_fwhm_um']:.2f}" if r is not None
-                         else 'no beam;;')
-                out.write(f'{label};{f:.1f};{metric:.6f};{stats};{self.intensity};{name}\n')
+                out.write(f"{label};{f:.1f};{f'{width:.2f}' if np.isfinite(width) else 'no beam'};"
+                          f'{self.intensity};{name}\n')
         except Exception as e:
             logger.warning(f'ETL autoadjust: saving the focus image failed: {e}')
 
@@ -491,177 +444,83 @@ class Calibrator:
 
     # ---------------------------------------------------------------- steps
     def focus(self, f_start, px_um, label):
-        """Detection focus: the F with the sharpest beam image, by focus_metric() (DCT Shannon entropy; higher is
-        sharper). Near its peak the metric is close to a Gaussian in F, so the search works on log(metric), a
-        parabola there: the start F and +/- the coarse step (F_STEP_UM at 2x, x 2 / magnification), outwards while
-        the best point is at an end, then the vertex of the parabola through the best point and its neighbours,
-        measured, until it is within F_TOL_UM of a measured F; then at least FOCUS_SPLINE_MIN_PTS points (half
-        steps next to the best one); midpoints next to a peak sharper than the spacing (focus_refine_points(), at most
-        FOCUS_REFINE_MAX images); the peak of a smoothing spline through all of them (focus_peak()).
-        The metric adapts: as soon as the static beam's narrowest FWHM changes by FOCUS_WIDTH_RATIO over the points
-        measured (and is a real width, FOCUS_WIDTH_MAX_FOV), the search works on 1/FWHM^2 instead, for all points
-        (self.focus_mode 'width'). DCT entropy is highest for white noise: a faint beam (water) that defocuses
-        becomes noise and looks sharper (5x benchtop, Left: the beam widened from 64 to 238 um while the sharpness
-        rose 5x, and the search went 900 um the wrong way). At low zoom the width hardly changes and the sharpness
-        stays (2x: 1.06-1.14x over the first three images).
-        Returns (best F, [(F, metric / its peak)]); the spline is in self.focus_fit."""
+        """Detection focus: the F where the static beam is narrowest (beam_width(); width^2 is a parabola in F).
+        The start F and +/- the coarse step (F_STEP_UM at 2x, x 2 / magnification); then the vertex of the parabola
+        through width^2 is measured, and fitted again, until it is within F_TOL_UM of a measured F that has wider
+        points on both sides. Far from focus the vertex of the first three points already is close to it (no walk
+        in coarse steps); no image is taken more than F_JUMP_STEPS coarse steps outside those so far.
+        Returns (best F, [(F, width um)]); the fitted curve is in self.focus_fit."""
         self.start_phase('focus')
         lo, hi = self.rig.f_limits()
         f_lo, f_hi = max(lo, f_start - F_RANGE_UM), min(hi, f_start + F_RANGE_UM)
         step = float(np.clip(F_STEP_UM * 2.0 / getattr(self, 'mag', 2.0), *F_STEP_LIMITS_UM))
-        seen, beam = {}, {}   # F -> focus metric; F -> beam found by measure()
-        sharp, wid = {}, {}   # F -> sharpness; F -> narrowest beam FWHM (um, inf if not measured)
-        row = None            # the beam rows of the metric: set at the first image with the beam, then the same
-        self.focus_mode = 'sharpness'
-        fov = [None]
-
-        def value(f):
-            if self.focus_mode == 'sharpness':
-                return sharp[f]
-            return 1.0 / wid[f] ** 2 if np.isfinite(wid[f]) and wid[f] > 0 else 0.0
-
-        def adapt():   # the beam width changes clearly: search on it (in place: seen is shared)
-            w = [wid[f] for f in seen if np.isfinite(wid[f])]
-            if (self.focus_mode == 'sharpness' and len(w) >= 3 and fov[0] and min(w) < FOCUS_WIDTH_MAX_FOV * fov[0]
-                    and max(w) >= FOCUS_WIDTH_RATIO * min(w)):
-                self.focus_mode = 'width'
-                self.say(f'{label}: the beam width changes {max(w) / min(w):.1f}x over the focus points: '
-                         f'focusing on the narrowest beam')
-                for f in seen:
-                    seen[f] = value(f)
+        seen = {}   # F -> beam width (um), inf if no beam
 
         def m(f):
-            nonlocal row
             f = round(float(np.clip(f, f_lo, f_hi)), 1)
             if f not in seen:
                 self.say(f'{label}: focus F = {f:.0f} um')
                 self.rig.move_f(f)
-                img = self.image()
-                r = measure(img, px_um)
-                if row is None and r is not None:
-                    row = focus_metric(img)[1]
-                sharp[f], beam[f] = (focus_metric(img, row)[0] if row is not None else 0.0), r is not None
-                wid[f] = float(np.min(r['fwhm_smooth_um'])) if r is not None else np.inf
-                if r is not None:
-                    fov[0] = r['fov_um']
-                seen[f] = value(f)
-                self.save_focus_image(label, f, img, r, sharp[f])
+                img = self.image(FOCUS_FRAMES)
+                w = beam_width(img, px_um)
+                seen[f] = w if w else np.inf
+                self.save_focus_image(label, f, img, seen[f])
             return seen[f]
 
         def edge_error():
             return AutoadjustError(f'{label}: no focused beam image within F {f_lo:.0f}..{f_hi:.0f} um '
-                                   f'(sharpest at the range edge or no clear peak).')
+                                   f'(narrowest at the range edge).')
 
-        # 1. the beam: start F, then outwards until it is seen (the metric's rows are set on it)
+        # 1. the beam: start F, then outwards until it is seen
         c = None
         for k in range(int(F_RANGE_UM // step) + 1):
             for f in ((f_start,) if k == 0 else (f_start - k * step, f_start + k * step)):
-                if f_lo <= f <= f_hi:
-                    m(f)
-                    if beam[round(float(f), 1)]:
-                        c = round(float(f), 1)
-                        break
+                if f_lo <= f <= f_hi and np.isfinite(m(f)):
+                    c = round(float(f), 1)
+                    break
             if c is not None:
                 break
         if c is None:
             raise AutoadjustError(f'{label}: no beam found while focusing (F {f_lo:.0f}..{f_hi:.0f} um). '
                                   'Is the laser on, the chamber in place and filled with medium?')
-        seen = {c: seen[c]}   # images before the beam was seen have no metric rows: measured again if needed
-
-        def best():
-            adapt()
-            pts = sorted(seen.items())
-            return pts, max(range(len(pts)), key=lambda j: pts[j][1])
-
-        # 2. coarse: the best point needs a measured neighbour on each side (outwards while it is at an end)
+        # 2. one coarse step on each side, then the vertex of width^2, measured, until it holds
         m(c - step)
         m(c + step)
-        for _ in range(int(2 * F_RANGE_UM // step)):
-            pts, i = best()
-            if 0 < i < len(pts) - 1:
-                break
-            f = pts[i][0] + (step if i else -step)
-            if not f_lo <= f <= f_hi:
-                raise edge_error()
-            m(f)
-        # 3. peak steps: vertex of the parabola in log(metric) through the best point and its neighbours
-        for _ in range(F_MAX_STEPS):
-            pts, i = best()
-            if not 0 < i < len(pts) - 1:   # a later point topped it at an end: on outwards
-                f = round(pts[i][0] + (step if i else -step), 1)
-                if not f_lo <= f <= f_hi or f in seen:
-                    raise edge_error()
-                m(f)
-                continue
-            fit = _vertex([(x, -np.log(max(y, 1e-12))) for x, y in pts[i - 1:i + 2]])
+        for _ in range(F_MAX_STEPS + 1):
+            pts = sorted((f, w) for f, w in seen.items() if np.isfinite(w))
+            i = int(np.argmin([w for _, w in pts]))
+            inside = 0 < i < len(pts) - 1   # wider points on both sides of the narrowest
+            fit = focus_fit(pts, near=inside) if len(pts) >= 3 else None
+            out = step if i else -step      # outwards, when the narrowest point is at an end
             if fit is None:
-                break
-            f = round(float(np.clip(fit[0], pts[i - 1][0], pts[i + 1][0])), 1)
-            if min(abs(f - x) for x, _ in pts) < F_TOL_UM:
-                break
+                f = pts[i][0] + (2 * out if not inside else 0.0)
+            else:
+                f = float(np.clip(fit[0], pts[0][0] - F_JUMP_STEPS * step, pts[-1][0] + F_JUMP_STEPS * step))
+            f = float(np.clip(f, f_lo, f_hi))
+            if min(abs(f - x) for x in seen) < F_TOL_UM:
+                if inside:
+                    break
+                f = float(np.clip(pts[i][0] + out / 2, f_lo, f_hi))   # the vertex is at the end point: one beyond it
+                if round(f, 1) in seen:
+                    raise edge_error()
             m(f)
-        pts, i = best()
-        top = pts[i][1]
-        if not 0 < i < len(pts) - 1:
+        else:
             raise edge_error()
-        self.focus_weak = False
-        if top < FOCUS_GAIN_MIN * min(v for _, v in pts):
-            for f in (pts[0][0] - 2 * step, pts[-1][0] + 2 * step):   # a shallow peak: look further out
-                if f_lo <= f <= f_hi:
-                    m(f)
-            pts, i = best()
-            top = pts[i][1]
-            if not 0 < i < len(pts) - 1:
-                raise edge_error()
-            if top < FOCUS_GAIN_MIN * min(v for _, v in pts):
-                # no clear sharpness peak (a faint beam far out of focus: 5x, Left arm in water): go on from the
-                # sharpest point; the last step (fine_focus(), the narrowest swept sheet) searches further
-                self.focus_weak = True
-                self.say(f'{label}: no clear sharpness peak (peak {top / min(v for _, v in pts):.2f} x its lowest '
-                         f'value): F from the beam width in the last step')
-        # 4. enough points around the peak for the spline: half a coarse step on each side of the best one
-        for _ in range(FOCUS_SPLINE_MIN_PTS):
-            pts, i = best()
-            if len(pts) >= FOCUS_SPLINE_MIN_PTS:
-                break
-            f = next((round(pts[i][0] + d, 1) for d in (-step / 2, step / 2)
-                      if f_lo <= pts[i][0] + d <= f_hi and min(abs(pts[i][0] + d - x) for x, _ in pts) > step / 4),
-                     None)
-            if f is None:   # both half steps are next to points already measured (vertex steps landed there): the
-                # middle of the widest gap between neighbouring points (4x simulated rig: -165, -38, 0, +88 um -> -101)
-                xs = [x for x, _ in pts]
-                gap, j = max((xs[k + 1] - xs[k], k) for k in range(len(xs) - 1))
-                f = round((xs[j] + xs[j + 1]) / 2, 1) if gap > step / 4 else None
-            if f is None:
-                break
-            m(f)
-        # 5. a peak sharper than the point spacing (high zoom, or a coarse step for this objective): midpoints next to
-        # it until both neighbours are within FOCUS_NEIGHBOUR_MIN of the peak (focus_refine_points())
-        extra = 0
-        while extra < FOCUS_REFINE_MAX:
-            new = [f for f in focus_refine_points(best()[0], f_lo, f_hi) if f not in seen][:FOCUS_REFINE_MAX - extra]
-            if not new:
-                break
-            for f in new:
-                m(f)
-            extra += len(new)
-        pts, i = best()
-        top = pts[i][1]
-        # 6. the peak of a smoothing spline through all points (focus_peak())
-        f_best, fit = focus_peak(pts)
-        f_best = round(f_best, 1)
+        if fit is None:
+            raise edge_error()
+        f_best = round(float(np.clip(fit[0], pts[i - 1][0], pts[i + 1][0])), 1)
         self.save_focus_image(label, f_best, None, None)   # the CSV gets the F found
         self.rig.move_f(f_best)
-        self.focus_fit = [(f, v / top) for f, v in fit] if fit else []   # for the report
-        return f_best, [(f, v / top) for f, v in pts]
+        g = np.linspace(*fit[3], 101)                      # the fitted curve, for the report
+        self.focus_fit = list(zip(g, np.sqrt(np.clip(np.polyval(fit[1], g - fit[2]), 0, None))))
+        return f_best, pts
 
     def fine_focus(self, label, px_um, f0):
         """Last step: F for the narrowest light sheet, with the ETL sweep running at the solved offset and amplitude
         (the sheet is then uniform, and its median FWHM along the image is what an acquisition gets). Detection
-        defocus adds in quadrature, so FWHM^2 is a parabola in F: f0 (the sharpness peak) and +/- FINE_STEP x the
+        defocus adds in quadrature, so FWHM^2 is a parabola in F: f0 (the static-beam focus) and +/- FINE_STEP x the
         coarse step, outwards while the narrowest beam is at an end, then the vertex of a parabola through FWHM^2,
-        measured, and fitted again. A faint beam can fool the sharpness metric (5x benchtop, Left arm in water: a
-        spike in one image put F where the beam was 39-42 um wide; 207 um away it was 12 um). Returns
+        measured, and fitted again. One snap per image (FOCUS_FRAMES). Returns
         (F, [(F, median FWHM)], beam measurement at F); F is f0 when the FWHM hardly changes (FINE_GAIN_MIN)."""
         lo, hi = self.rig.f_limits()
         step = FINE_STEP * float(np.clip(F_STEP_UM * 2.0 / getattr(self, 'mag', 2.0), *F_STEP_LIMITS_UM))
@@ -673,7 +532,7 @@ class Calibrator:
                 self.check_abort()
                 self.say(f'{label}: focus fine-tune, F = {f:.0f} um')
                 self.rig.move_f(f)
-                r = measure(self.image(), px_um)
+                r = measure(self.image(FOCUS_FRAMES), px_um)
                 ok = r is not None and r['coverage'] >= COVERAGE_MIN
                 seen[f] = float(np.median(r['fwhm_smooth_um'])) if ok else np.inf
                 rs[f] = r
@@ -681,7 +540,7 @@ class Calibrator:
 
         for f in (f0, f0 - step, f0 + step):
             m(f)
-        for _ in range(FINE_MAX_EXTEND_WEAK if getattr(self, 'focus_weak', False) else FINE_MAX_EXTEND):
+        for _ in range(FINE_MAX_EXTEND):
             pts = sorted(seen.items())
             i = int(np.argmin([w for _, w in pts]))
             if 0 < i < len(pts) - 1:
@@ -978,7 +837,6 @@ class Calibrator:
                               beam_length_um=info['beam_length_um'], tolerance_um=info['tolerance_um'],
                               intensity=self.intensity, focus_curve=f_curve, offset_curve=off_curve,
                               focus_fit=getattr(self, 'focus_fit', []) if self.focus_enabled else [],
-                              focus_mode=getattr(self, 'focus_mode', 'sharpness'),
                               profile_x_um=r['x_um'], profile_fwhm_um=r['fwhm_um'],
                               profile_smooth_um=r['fwhm_smooth_um'], uniformity=r['uniformity'],
                               mean_fwhm_um=float(np.mean(r['fwhm_um'])), fov_um=r['fov_um'],

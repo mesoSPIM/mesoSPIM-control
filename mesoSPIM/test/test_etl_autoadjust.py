@@ -421,7 +421,7 @@ def test_focus_images_are_saved_with_a_csv(tmp_path, monkeypatch):
     assert res['ok'], res['message']
     tifs = sorted(f for f in os.listdir(d) if f.endswith('.tif'))
     rows = open(os.path.join(d, 'focus.csv')).read().splitlines()
-    assert rows[0].startswith('channel;F_um;focus_metric;min_fwhm_um') and len(tifs) == len(res['channels'][0]['focus_curve'])
+    assert rows[0].startswith('channel;F_um;beam_width_um') and len(tifs) == len(res['channels'][0]['focus_curve'])
     assert tifs[0].startswith('4x_561_nm_Left_F') and tifffile.imread(os.path.join(d, tifs[0])).dtype == np.uint16
     best = [r for r in rows if 'best F' in r]
     assert len(best) == 1 and float(best[0].split(';')[1]) == res['channels'][0]['f_um']
@@ -493,58 +493,10 @@ def test_a_faint_beam_that_is_seen_gets_more_laser_power(tmp_path, monkeypatch):
     assert ea.INTENSITY < res['channels'][0]['intensity'] <= ea.INTENSITY_MAX
 
 
-def test_a_peak_sharper_than_the_focus_step_gets_midpoints():
-    # 5x benchtop, 2026-12-16 (metric / peak): the neighbours of the best F are at 0.41 and 0.36
-    curve = [(-5621, 0.407), (-5521, 1.0), (-5421, 0.355), (-5321, 0.277), (-5221, 0.299)]
-    assert ea.focus_refine_points(curve) == [-5571.0, -5471.0]
-    # resolved: both neighbours within FOCUS_NEIGHBOUR_MIN of the peak; or the gap already at FOCUS_REFINE_MIN_UM
-    assert ea.focus_refine_points([(-5571, 0.8), (-5521, 1.0), (-5471, 0.75)]) == []
-    assert ea.focus_refine_points([(-5540, 0.3), (-5521, 1.0), (-5502, 0.3)]) == []
-    assert ea.focus_refine_points(curve, f_lo=-5550) == [-5471.0]   # never outside the F limits
-
-
-def test_focus_search_resolves_a_sharp_peak(tmp_path, monkeypatch):
-    """A focus much sharper than the coarse step (the metric falls to ~0.3 within 40 um): the extra midpoints put
-    the best F within a few um of the truth, with at most FOCUS_REFINE_MAX more images."""
-    monkeypatch.setattr(ea, 'N_FRAMES', 1)
-    rig = SimRig()
-    zoom, laser = '4x', '561 nm'
-    mag = ea.magnification(zoom); f0, v0 = ea.sim_truth(1, mag, 'Left')
-    rig.s.update(zoom=zoom, laser=laser, galvo=0.0, y=6000.0); rig.s['etl']['Left'] = [v0, 0.0]
-    cal = ea.Calibrator(rig); cal.mag = mag
-    sharp = lambda img, row=None: (float(np.exp(-((rig.s['f'] - f0) / 40.0) ** 2) + 0.3), 128)
-    monkeypatch.setattr(ea, 'focus_metric', sharp)
-    msgs = []
-    cal.say = msgs.append
-    fb, curve = cal.focus(f0 + 37, rig.pixel_size(zoom), 'sim')
-    assert abs(fb - f0) < 10, (fb, f0, curve)
-    assert len(curve) <= 6 + ea.FOCUS_REFINE_MAX
-
-
-def test_fine_focus_corrects_a_sharpness_peak_fooled_by_a_spike(tmp_path, monkeypatch):
-    """5x benchtop, Left arm in water: a spike in one image put the sharpness peak where the beam was 39-42 um wide.
-    The last step (sweep running, smallest median FWHM) must bring F back to the true focus. (The search's switch to
-    the beam width would find the focus already: off here, to test the fine-tune on its own.)"""
-    monkeypatch.setattr(ea, 'N_FRAMES', 1)
-    monkeypatch.setattr(ea, 'FOCUS_WIDTH_RATIO', np.inf)
-    rig, msgs = SimRig(), []
-    f0 = ea.sim_truth(1, 4.0, 'Left')[0]
-    fake = f0 + 150.0   # the sharpness metric peaks here, not at the focus
-    monkeypatch.setattr(ea, 'focus_metric',
-                        lambda img, row=None: (float(np.exp(-((rig.s['f'] - fake) / 60.0) ** 2) + 0.3), 128))
-    res = ea.run_with_restore(rig, dict(lasers=['561 nm'], zooms=['4x'], filter='Empty', arms=['Left'],
-                                        file=_file(tmp_path)), progress=msgs.append)
-    assert res['ok'], res['message']
-    c = res['channels'][0]
-    assert abs(c['f_sharp_um'] - fake) < 15
-    assert abs(c['f_um'] - f0) < 10, (c['f_um'], f0, c['fine_curve'])
-    assert any('focus fine-tune: F' in m for m in msgs)
-
-
 def test_focus_ignores_a_large_particle_in_the_start_image(monkeypatch):
     """5x benchtop, Left arm: a particle at the left image edge, larger than the running median along the beam, made
-    the start image (150 um out of focus) the sharpest; the search never left it. The metric is the median over the
-    middle segments along the beam, so the particle drops out."""
+    the start image (150 um out of focus) the sharpest; the search never left it. The beam profile is the median
+    along the beam within each segment, so the particle drops out."""
     monkeypatch.setattr(ea, 'N_FRAMES', 1)
     rig = SimRig()
     zoom = '4x'
@@ -635,28 +587,69 @@ def test_channels_adjusted_before_a_failure_can_be_saved(tmp_path, monkeypatch):
     assert ea.read_channel_settings(path, '561 nm', '4x')['etl_l_offset'] == 3.7   # the failed channel keeps its row
 
 
-def test_focus_peak_always_returns_a_curve_for_the_report():
-    # 4 points: no spline; the Gaussian fallback returns its curve, whose top is at the F it returns
-    pts = [(-165.0, 0.62), (-38.0, 0.97), (0.0, 1.0), (88.0, 0.86)]
-    f, curve = ea.focus_peak(pts)
-    assert curve, 'no curve for the report'
-    cx, cy = np.array(curve).T
-    assert abs(cx[np.argmax(cy)] - f) < 2.0
-
-
-def test_focus_follows_the_beam_width_when_the_sharpness_points_away(monkeypatch):
-    """5x benchtop in water: a faint beam that defocuses turns into noise, and the DCT entropy rose 5x while the beam
-    widened from 64 to 238 um; the search went 900 um the wrong way. Once the width changes clearly, the search
-    works on the narrowest beam."""
+def test_fine_focus_corrects_a_wrong_static_focus(tmp_path, monkeypatch):
+    """The last step (sweep running, smallest median FWHM) brings F to the true focus when the static-beam focus
+    is off."""
     monkeypatch.setattr(ea, 'N_FRAMES', 1)
+    rig, msgs = SimRig(), []
+    f0 = ea.sim_truth(1, 4.0, 'Left')[0]
+    fake = f0 + 150.0   # the static beam looks narrowest here, not at the focus
+    monkeypatch.setattr(ea, 'beam_width', lambda img, px_um: 10.0 * float(np.hypot(1.0, (rig.s['f'] - fake) / 60.0)))
+    res = ea.run_with_restore(rig, dict(lasers=['561 nm'], zooms=['4x'], filter='Empty', arms=['Left'],
+                                        file=_file(tmp_path)), progress=msgs.append)
+    assert res['ok'], res['message']
+    c = res['channels'][0]
+    assert abs(c['f_sharp_um'] - fake) < 15
+    assert abs(c['f_um'] - f0) < 10, (c['f_um'], f0, c['fine_curve'])
+    assert any('focus fine-tune: F' in m for m in msgs)
+
+
+@pytest.mark.parametrize('off_um', [-1000.0, -300.0, 40.0, 600.0])
+def test_focus_from_far_away_takes_few_images(monkeypatch, off_um):
+    """5x benchtop, 2026-12-16: 1 mm out of focus the image sharpness rose with the defocus and the search went the
+    wrong way. The beam width squared is a parabola in F: the vertex through the first three points is near the
+    focus, with no walk in coarse steps."""
     rig, msgs = SimRig(), []
     zoom = '4x'
     mag = ea.magnification(zoom); f0, v0 = ea.sim_truth(1, mag, 'Left')
     rig.s.update(zoom=zoom, laser='561 nm', galvo=0.0, y=6000.0); rig.s['etl']['Left'] = [v0, 0.0]
-    monkeypatch.setattr(ea, 'focus_metric',   # sharper the further out of focus: the noise-dominated case
-                        lambda img, row=None: (1.0 + abs(rig.s['f'] - f0) / 100.0, 128))
     cal = ea.Calibrator(rig); cal.mag = mag
     cal.say = msgs.append
-    fb, curve = cal.focus(f0 + 100, rig.pixel_size(zoom), 'sim')
-    assert cal.focus_mode == 'width' and any('focusing on the narrowest beam' in m for m in msgs)
-    assert abs(fb - f0) < 15, (fb, f0, curve)
+    fb, curve = cal.focus(f0 + off_um, rig.pixel_size(zoom), 'sim')
+    assert abs(fb - f0) < 10, (fb, f0, curve)
+    assert len(curve) <= 7, curve
+    assert cal.focus_fit and abs(min(cal.focus_fit, key=lambda q: q[1])[0] - fb) < 5
+
+
+def test_beam_width_is_none_without_a_beam():
+    assert ea.beam_width(np.random.default_rng(0).normal(100, 5, (400, 800)), 1.0) is None
+
+
+def test_report_window_saves_the_report_to_the_log_folder(tmp_path, monkeypatch):
+    QtWidgets = pytest.importorskip('PyQt5.QtWidgets')
+    from src.utils import etl_autoadjust_gui as g
+    monkeypatch.setattr(ea, 'N_FRAMES', 1)
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    png = str(tmp_path / 'log' / 'etl_autoadjust_x_report.png')
+    res = ea.run_with_restore(SimRig(), dict(lasers=['561 nm'], zooms=['4x'], filter='Empty', arms=['Left'],
+                                             file=_file(tmp_path), report_file=png))
+    w = g.ReportWindow(None, res)
+    w.close()   # just closed: the file is there
+    assert os.path.getsize(png) > 10000 and w.saved_to == png
+    assert g.ReportWindow(None, dict(res, job=dict(res['job'], report_file=None))).saved_to is None
+
+
+def test_setup_dialog_saves_the_report_only_when_ticked(tmp_path):
+    QtWidgets = pytest.importorskip('PyQt5.QtWidgets')
+    from types import SimpleNamespace
+    from src.utils import etl_autoadjust_gui as g
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    mw = QtWidgets.QWidget()
+    mw.cfg = SimpleNamespace(stage_parameters={'y_unload_position': 0}, laserdict={'488 nm': 0}, zoomdict={'4x': 0},
+                             shutteroptions=('Left', 'Right'), filterdict={'Empty': 0})
+    mw.state = {'ETL_cfg_file': 'etl.csv', 'laser': '488 nm', 'zoom': '4x', 'filter': 'Empty', 'shutterconfig': 'Left'}
+    mw.package_directory = str(tmp_path)
+    d = g.SetupDialog(mw)
+    assert not d.save_report.isChecked() and d.job()['report_file'] is None
+    d.save_report.setChecked(True)
+    assert d.job()['report_file'].endswith('_report.png') and os.path.join('log', 'etl_autoadjust_') in d.job()['report_file']

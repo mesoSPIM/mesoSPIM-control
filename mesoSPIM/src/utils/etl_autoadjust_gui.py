@@ -5,6 +5,7 @@ import time
 import textwrap
 import threading
 import datetime
+import logging
 
 import numpy as np
 from PyQt5 import QtWidgets, QtCore
@@ -16,6 +17,8 @@ from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
 
 from . import etl_autoadjust as ea
 from .beam_profile_gui_qt import MIN_MARK, MAX_MARK, aslm_levels, aslm_key
+
+logger = logging.getLogger(__name__)
 
 
 class SetupDialog(QtWidgets.QDialog):
@@ -70,11 +73,15 @@ class SetupDialog(QtWidgets.QDialog):
         self.focus.setToolTip('Off: F is not moved, not optimized and not saved; focus on the beam by hand before '
                               'the start. For setups without a motorized detection focus.')
         lay.addWidget(self.focus)
-        self.save_focus = QtWidgets.QCheckBox('Save the focus images (diagnosis: full 16-bit frames, ~30 MB each, 6-10 per channel)')
-        self.save_focus.setToolTip('Every image of the focus search as 16-bit TIFF, with focus.csv (F, min FWHM), '
+        self.save_focus = QtWidgets.QCheckBox('Save the focus images (diagnosis: full 16-bit frames, ~30 MB each, 4-6 per channel)')
+        self.save_focus.setToolTip('Every image of the focus search as 16-bit TIFF, with focus.csv (F, beam width), '
                                    'in the log folder: log/etl_autoadjust_<date-time>')
         lay.addWidget(self.save_focus)
         self.focus.toggled.connect(self.save_focus.setEnabled)
+        self.save_report = QtWidgets.QCheckBox('Save the report in the log folder (PNG)')
+        self.save_report.setToolTip('The report of this run as log/etl_autoadjust_<date-time>_report.png, written '
+                                    'when it is shown. Off: only on "Save as PNG..." in the report window.')
+        lay.addWidget(self.save_report)
         buttons = QtWidgets.QDialogButtonBox()
         buttons.addButton('Start ETL adjustment', QtWidgets.QDialogButtonBox.AcceptRole)
         buttons.addButton('No, skip' if at_startup else 'Cancel', QtWidgets.QDialogButtonBox.RejectRole)
@@ -91,12 +98,13 @@ class SetupDialog(QtWidgets.QDialog):
         self.accept()
 
     def job(self):
-        return dict(lasers=[cb.text() for cb in self.lasers if cb.isChecked()],
+        stamp = os.path.join(self.package_directory, 'log', f'etl_autoadjust_{datetime.datetime.now():%Y%m%d-%H%M%S}')
+        return dict(report_file=stamp + '_report.png' if self.save_report.isChecked() else None,
+                    lasers=[cb.text() for cb in self.lasers if cb.isChecked()],
                     zooms=[cb.text() for cb in self.zooms if cb.isChecked()],
                     filter=self.filter.currentText(), arms=[cb.text() for cb in self.arms if cb.isChecked()],
                     focus=self.focus.isChecked(),
-                    focus_images_dir=os.path.join(self.package_directory, 'log',
-                                                  f'etl_autoadjust_{datetime.datetime.now():%Y%m%d-%H%M%S}')
+                    focus_images_dir=stamp
                     if self.focus.isChecked() and self.save_focus.isChecked() else None,
                     file=os.path.join(self.package_directory, self.state['ETL_cfg_file']))
 
@@ -199,22 +207,20 @@ def caption_blocks(result, arms_run):
     tol = (ea.UNIFORMITY_MAX - 1) * 100
     return [
         ("Best focus (ETL amplitude 0).",
-         "Focus metric (named per channel in the legend): image sharpness, or, once the static beam's narrowest FWHM "
-         "changes 1.3x over the focus points (5x and above, as a rule), the narrowest beam, 1/FWHM^2: a faint beam "
-         "that defocuses turns into noise, which the sharpness rates as sharp (5x benchtop in water: the beam widened "
-         "from 64 to 238 um while the sharpness rose 5x). Sharpness: the normalized Shannon entropy of the 2D DCT of the beam rows (+/- 128 "
-         "px around the beam, the full image width), as the Optimizer's autofocus (Royer et al. 2016); higher is "
-         "sharper, independent of the laser power. Small bright spots (particles in the beam) are clipped first. "
-         "ETL ramp off (static beam). Search: coarse steps (250 um at 2x, x 2 / zoom), then the vertex of a "
-         "Gaussian through the sharpest point and its neighbours, then at least 5 points around the peak (and midpoints "
-         "next to a peak sharper than the spacing: a neighbour below 70 % of it) and a cubic "
-         "smoothing spline through all of them (smoothness by generalized cross-validation): its peak is the best F "
-         "(5-10 images). Dots: the metric / its peak, measured; dashed: the spline. Last step, with the ETL sweep "
+         "ETL ramp off (static beam). Focus measure: the width of the beam where it is narrowest. The image is cut "
+         "into 8 segments along the beam; in each, the profile across the beam is the median along the beam (noise "
+         "and particles drop out) and its width is area / peak; the narrowest segment counts. Detection defocus adds "
+         "in quadrature, so width^2 is a parabola in F with one minimum, also far from focus (where the image "
+         "sharpness used before went wrong: a faint defocused beam is noise, which rates as sharp). Search: the start "
+         "F and +/- one coarse step (250 um at 2x, x 2 / zoom), then the vertex of the parabola, measured, and fitted "
+         "again, until it holds (4-6 images, one snap each). Dots: measured; dashed: the fitted parabola (points "
+         "within 2x the narrowest). Last step, with the ETL sweep "
          "running at the solved offset and amplitude: F for the narrowest light sheet (median FWHM along the image): "
          "steps of half the coarse step, outwards while the narrowest is at an end, "
-         "then the vertex of a parabola through FWHM^2 (defocus adds in quadrature); used only when the widest beam "
-         "is 10 % wider than the narrowest, else the sharpness peak stays. Circle with a black edge, in the channel's "
-         "colour: the best F found. F is relative to the best F of the arm's first channel (the axis label gives it). "
+         "then the vertex of a parabola through FWHM^2; used only when the widest beam "
+         "is 10 % wider than the narrowest, else the static-beam focus stays. Circle with a black edge, in the "
+         "channel's colour: the best F found. F is relative to the best F of the arm's first channel (the axis label "
+         "gives it). "
          + (f"F stored: {arms_run[0]} arm." if job.get('focus', True)
             else "F: not optimized, not moved, not saved (switched off).")),
         ("ETL offset: waist to the image middle.",
@@ -254,7 +260,7 @@ def caption_blocks(result, arms_run):
         ("Settings.",
          f"Arms adjusted: {', '.join(arms_run)} (an arm left out keeps its stored ETL values). "
          f"Filter: {job['filter']}. "
-         + (f"Focus images: {job['focus_images_dir']} (focus.csv: F, min FWHM). " if job.get('focus_images_dir') else '')
+         + (f"Focus images: {job['focus_images_dir']} (focus.csv: F, beam width). " if job.get('focus_images_dir') else '')
          + "Table: Mean FWHM, of the per-bin FWHM along the beam; "
          "max/min, of the running median; Laser %, the laser intensity used (lowered automatically when an image "
          "saturated)."),
@@ -436,12 +442,11 @@ def report_figure(result):
             col = f"C{keys.index((c['zoom'], c['laser'])) % 10}"
             if len(c['focus_curve']):
                 f, w = np.array(c['focus_curve'], dtype=float).T
-                tag = 'narrowest beam' if c.get('focus_mode') == 'width' else 'sharpness'
-                a1.plot(f - f_ref, w, color=col, label=f'{name} ({tag})', ls='none', marker='o', ms=4)   # measured
-                if c.get('focus_fit'):   # the smoothing spline whose peak is the best F
+                a1.plot(f - f_ref, w, color=col, label=name, ls='none', marker='o', ms=4)   # measured
+                if c.get('focus_fit'):   # the parabola (in width^2) whose vertex is the best F
                     f, w = np.array(c['focus_fit'], dtype=float).T
                     a1.plot(f - f_ref, w, color=col, ls='--', lw=1.3)
-                # the best F after the final fine-tune (F - best F = 0), on the sharpness curve
+                # the best F after the final fine-tune (F - best F = 0), on the fitted curve
                 fx, fy = (np.array(c['focus_fit'], dtype=float).T if c.get('focus_fit')
                           else np.array(sorted(c['focus_curve']), dtype=float).T)
                 a1.plot([c['f_um'] - f_ref], [float(np.interp(c['f_um'], fx, fy))], ls='none', marker='o', ms=9,
@@ -470,7 +475,7 @@ def report_figure(result):
                                 label=None if ara.patches else 'grey: sheet < 10 % thicker than at the waist')
             plot_beam_profile(a0, c, name, col)
         ao.axhline(0, color='0.4', lw=0.8)
-        a1.set(title='Best focus', ylabel='focus metric / peak',
+        a1.set(title='Best focus', ylabel='narrowest beam width (um)',
                xlabel=f'F - {f_ref:.0f} um (best F of {ref_name}) (um)' if ref_name else 'F (um)')
         ao.set(title='ETL offset: waist to the image middle', xlabel='ETL offset (V)',
                ylabel='waist - middle (mm)')
@@ -501,7 +506,7 @@ def report_figure(result):
             if any(c.get('focus_fit') for c in mine):   # what the marks mean, in grey
                 h += [a1.plot([], [], ls='none', marker='o', ms=4, color='0.4')[0],
                       a1.plot([], [], ls='--', lw=1.3, color='0.4')[0]]
-                l += ['measured (ETL static)', 'smoothing spline']
+                l += ['measured (ETL static)', 'fitted parabola (width^2)']
             if any(len(c['focus_curve']) for c in mine):
                 h += [a1.plot([], [], ls='none', marker='o', ms=9, mfc='0.6', mec='black', mew=1.2)[0]]
                 l += ['best F (after the fine-tune, thinnest swept sheet)']
@@ -527,6 +532,16 @@ class ReportWindow(QtWidgets.QDialog):
         self.setWindowTitle('ETL adjustment report')
         self.setStyleSheet('* { font-size: 12pt }')   # mesoSPIM app font size, not the Qt default (7.8 pt)
         self.fig = report_figure(result)
+        self.saved_to = None
+        path = result.get('job', {}).get('report_file')
+        if path:   # asked for in the setup dialog: in the log folder also when the window is just closed
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                self.fig.savefig(path, dpi=120)
+                self.saved_to = path
+                logger.info(f'ETL autoadjust: report saved to {path}')
+            except Exception as e:
+                logger.warning(f'ETL autoadjust: saving the report to {path} failed: {e}')
         lay = QtWidgets.QVBoxLayout(self)
         can_apply = bool(result.get('can_apply') and result['channels'])
         partial = bool(result.get('partial'))
@@ -552,6 +567,8 @@ class ReportWindow(QtWidgets.QDialog):
         scroll.setWidgetResizable(True)
         scroll.setWidget(canvas)
         lay.addWidget(scroll)
+        if self.saved_to:
+            lay.addWidget(QtWidgets.QLabel(f'This report is saved as {self.saved_to}'))
         row = QtWidgets.QHBoxLayout()
         for text, slot in (((apply_text, self._apply),) if can_apply else ()) + (
                 ('Save as PNG...', self.save), ('Repeat ETL adjustment', self._repeat), ('Close', self.accept)):
