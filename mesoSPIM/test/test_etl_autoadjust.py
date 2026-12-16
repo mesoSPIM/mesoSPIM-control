@@ -519,3 +519,45 @@ def test_focus_search_resolves_a_sharp_peak(tmp_path, monkeypatch):
     fb, curve = cal.focus(f0 + 37, rig.pixel_size(zoom), 'sim')
     assert abs(fb - f0) < 10, (fb, f0, curve)
     assert len(curve) <= 6 + ea.FOCUS_REFINE_MAX
+
+
+def test_fine_focus_corrects_a_sharpness_peak_fooled_by_a_spike(tmp_path, monkeypatch):
+    """5x benchtop, Left arm in water: a spike in one image put the sharpness peak where the beam was 39-42 um wide.
+    The last step (sweep running, smallest median FWHM) must bring F back to the true focus."""
+    monkeypatch.setattr(ea, 'N_FRAMES', 1)
+    rig, msgs = SimRig(), []
+    f0 = ea.sim_truth(1, 4.0, 'Left')[0]
+    fake = f0 + 150.0   # the sharpness metric peaks here, not at the focus
+    monkeypatch.setattr(ea, 'focus_metric',
+                        lambda img, row=None: (float(np.exp(-((rig.s['f'] - fake) / 60.0) ** 2) + 0.3), 128))
+    res = ea.run_with_restore(rig, dict(lasers=['561 nm'], zooms=['4x'], filter='Empty', arms=['Left'],
+                                        file=_file(tmp_path)), progress=msgs.append)
+    assert res['ok'], res['message']
+    c = res['channels'][0]
+    assert abs(c['f_sharp_um'] - fake) < 15
+    assert abs(c['f_um'] - f0) < 10, (c['f_um'], f0, c['fine_curve'])
+    assert any('focus fine-tune: F' in m for m in msgs)
+
+
+def test_focus_ignores_a_large_particle_in_the_start_image(monkeypatch):
+    """5x benchtop, Left arm: a particle at the left image edge, larger than the running median along the beam, made
+    the start image (150 um out of focus) the sharpest; the search never left it. The metric is the median over the
+    middle segments along the beam, so the particle drops out."""
+    monkeypatch.setattr(ea, 'N_FRAMES', 1)
+    rig = SimRig()
+    zoom = '4x'
+    mag = ea.magnification(zoom); f0, v0 = ea.sim_truth(1, mag, 'Left')
+    rig.s.update(zoom=zoom, laser='561 nm', galvo=0.0, y=6000.0); rig.s['etl']['Left'] = [v0, 0.0]
+    f_start = round(f0 + 150.0, 1)
+    snap = rig.snap
+
+    def with_particle():
+        img = snap().astype(float)
+        if abs(rig.s['f'] - f_start) < 0.5:   # stuck in the beam while F is at the start
+            row = int(np.argmax(np.median(img, axis=1)))
+            img[row - 10:row + 10, 0:40] += 3 * img.max()
+        return img.clip(0, 65535).astype(np.uint16)
+    rig.snap = with_particle
+    cal = ea.Calibrator(rig); cal.mag = mag
+    fb, curve = cal.focus(f_start, rig.pixel_size(zoom), 'sim')
+    assert abs(fb - f0) < 10, (fb, f0, curve)

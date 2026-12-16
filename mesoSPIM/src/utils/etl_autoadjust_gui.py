@@ -206,7 +206,11 @@ def caption_blocks(result, arms_run):
          "Gaussian through the sharpest point and its neighbours, then at least 5 points around the peak (and midpoints "
          "next to a peak sharper than the spacing: a neighbour below 70 % of it) and a cubic "
          "smoothing spline through all of them (smoothness by generalized cross-validation): its peak is the best F "
-         "(5-10 images). Dots: the metric / its peak, measured; dashed: the spline; F - best F = 0 is the focus found. "
+         "(5-10 images). Dots: the metric / its peak, measured; dashed: the spline. Last step, with the ETL sweep "
+         "running at the solved offset and amplitude: F for the narrowest light sheet (median FWHM along the image): "
+         "steps of half the coarse step, outwards while the narrowest is at an end, "
+         "then the vertex of a parabola through FWHM^2 (defocus adds in quadrature); used only when the widest beam "
+         "is 10 % wider than the narrowest, else the sharpness peak stays. Big circle: the best F found (F - best F = 0). "
          + (f"F stored: {arms_run[0]} arm." if job.get('focus', True)
             else "F: not optimized, not moved, not saved (switched off).")),
         ("ETL offset: waist to the image middle.",
@@ -426,6 +430,11 @@ def report_figure(result):
                 if c.get('focus_fit'):   # the smoothing spline whose peak is the best F
                     f, w = np.array(c['focus_fit'], dtype=float).T
                     a1.plot(f - c['f_um'], w, color=col, ls='--', lw=1.3)
+                # the best F after the final fine-tune (F - best F = 0), on the sharpness curve
+                fx, fy = (np.array(c['focus_fit'], dtype=float).T if c.get('focus_fit')
+                          else np.array(sorted(c['focus_curve']), dtype=float).T)
+                a1.plot([0.0], [float(np.interp(c['f_um'], fx, fy))], ls='none', marker='o', ms=14,
+                        mfc='#2ca02c', mec='black', mew=1.2, zorder=5)
             else:   # F optimization was off
                 a1.plot([], [], color=col, label=f'{name}: F not optimized (switched off)', **line)
             v, x = np.array(c['offset_curve'], dtype=float).T
@@ -450,7 +459,7 @@ def report_figure(result):
                                 label=None if ara.patches else 'grey: sheet < 10 % thicker than at the waist')
             plot_beam_profile(a0, c, name, col)
         ao.axhline(0, color='0.4', lw=0.8)
-        a1.set(title='Best focus (ETL amplitude 0)', xlabel='F - best F (um)', ylabel='sharpness / peak (DCT Shannon)')
+        a1.set(title='Best focus', xlabel='F - best F (um)', ylabel='sharpness / peak (DCT Shannon)')
         ao.set(title='ETL offset: waist to the image middle', xlabel='ETL offset (V)',
                ylabel='waist - middle (mm)')
         a2.set(title='Sweep solve: largest FWHM at each step', xlabel='time (s)', ylabel='largest FWHM (um)')
@@ -480,7 +489,10 @@ def report_figure(result):
             if any(c.get('focus_fit') for c in mine):   # what the marks mean, in grey
                 h += [a1.plot([], [], ls='none', marker='o', ms=4, color='0.4')[0],
                       a1.plot([], [], ls='--', lw=1.3, color='0.4')[0]]
-                l += ['measured', 'smoothing spline (peak: best F)']
+                l += ['sharpness, measured (ETL static)', 'smoothing spline']
+            if any(len(c['focus_curve']) for c in mine):
+                h += [a1.plot([], [], ls='none', marker='o', ms=10, mfc='#2ca02c', mec='black', mew=1.2)[0]]
+                l += ['best F (after the fine-tune, thinnest swept sheet)']
             a1.legend(h, l, fontsize=7, frameon=False)
             for axx in (aro, ara):
                 if axx.get_legend_handles_labels()[0]:

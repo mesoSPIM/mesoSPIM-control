@@ -56,6 +56,7 @@ F_STEP_LIMITS_UM = (50.0, 250.0)
 F_TOL_UM = 10.0              # peak steps stop when the vertex is this close to a measured F
 F_MAX_STEPS = 4
 FOCUS_ROI_HALF_PX = 128      # focus metric: rows of the beam +/- this, the full image width
+FOCUS_SEGMENTS = 8           # the metric: median over the middle 3 of this many segments along the beam (see focus_metric())
 FOCUS_DESPIKE_PX = 31        # focus metric on the running median along the beam: spots shorter than ~half this drop out
 FOCUS_GAIN_MIN = 1.5         # the metric at the best F must be this x its lowest value seen, else "no focus found"
 FOCUS_SPLINE_MIN_PTS = 5     # the peak is fitted with a smoothing spline: at least this many points (added near the peak)
@@ -64,6 +65,11 @@ FOCUS_NEIGHBOUR_MIN = 0.7    # a measured neighbour of the sharpest point below 
                              # one 100 um step away; the spline peak was then only known to about +/- 50 um)
 FOCUS_REFINE_MIN_UM = 20.0   # ... down to this spacing
 FOCUS_REFINE_MAX = 4         # at most this many such extra images
+FINE_STEP = 0.5              # final focus fine-tune (sweep running, smallest median FWHM): step = this x the coarse step
+FINE_MAX_EXTEND = 6          # ... outwards at most this many steps while the narrowest beam is at an end
+FINE_MAX_EXTEND_WEAK = 10    # ... when the sharpness had no clear peak (a faint beam far out of focus)
+FINE_GAIN_MIN = 1.1          # ... used only if the widest measured beam is this x the narrowest (else the F of the
+                             # sharpness peak stays: at low zoom the beam hardly changes over the depth of focus)
 CHECK_F_UM = (500.0, 1000.0)   # beam check: also look at the start F +/- these before handing back to the GUI
 OFFSET_RANGE_V = (1.0, 4.0)  # allowed ETL offsets (amplitude 0)
 OFFSET_PROBE_V = 0.25        # second offset, from the start one: the waist must move well beyond the noise
@@ -180,7 +186,8 @@ def focus_metric(img, row=None):
     independent of the laser power. Computed on the running median along the beam (FOCUS_DESPIKE_PX): the beam
     changes slowly along its axis, so its cross-section, which the focus sharpens, is kept, while small bright
     spots (particles stuck in the beam, which the median of the snaps keeps) drop out - DCT entropy rates any sharp
-    structure as focus, and one such spot on the beam doubled it in a defocused image. Returns (metric, row).
+    structure as focus, and one such spot on the beam doubled it in a defocused image. Larger particles: the metric
+    is the median over the 3 middle of FOCUS_SEGMENTS segments along the beam. Returns (metric, row).
 
     Not the beam FWHM: at low zoom the static beam is about as short as the 32 column bins of measure(), so its
     minimum FWHM is mostly the beam's own divergence and changes little with the focus (2x benchtop, 2026-12-16)."""
@@ -191,7 +198,12 @@ def focus_metric(img, row=None):
         row = int(np.argmax(uniform_filter1d(prof, 9)))
     roi = a[max(0, row - FOCUS_ROI_HALF_PX):min(H, row + FOCUS_ROI_HALF_PX)]
     roi = median_filter(roi - np.median(roi), size=(1, FOCUS_DESPIKE_PX), mode='mirror')   # along the beam; mirror: an edge spot is not repeated
-    return float(shannon_dct(roi)), row
+    # the median over the 3 middle segments along the beam: the offset step centres the waist there, and at 5x and
+    # above only the waist region carries focus information (outside it the static beam is wide anyway); a particle
+    # in one segment drops out (5x benchtop, Left: one at the image edge made a defocused image the sharpest)
+    segs = np.array_split(roi, FOCUS_SEGMENTS, axis=1)
+    mid = FOCUS_SEGMENTS // 2
+    return float(np.median([shannon_dct(q) for q in segs[mid - 1:mid + 2]])), row
 
 
 def focus_refine_points(pts, f_lo=-np.inf, f_hi=np.inf):
@@ -556,14 +568,21 @@ class Calibrator:
         top = pts[i][1]
         if not 0 < i < len(pts) - 1:
             raise edge_error()
+        self.focus_weak = False
         if top < FOCUS_GAIN_MIN * min(v for _, v in pts):
             for f in (pts[0][0] - 2 * step, pts[-1][0] + 2 * step):   # a shallow peak: look further out
                 if f_lo <= f <= f_hi:
                     m(f)
             pts, i = best()
             top = pts[i][1]
-            if top < FOCUS_GAIN_MIN * min(v for _, v in pts) or not 0 < i < len(pts) - 1:
+            if not 0 < i < len(pts) - 1:
                 raise edge_error()
+            if top < FOCUS_GAIN_MIN * min(v for _, v in pts):
+                # no clear sharpness peak (a faint beam far out of focus: 5x, Left arm in water): go on from the
+                # sharpest point; the last step (fine_focus(), the narrowest swept sheet) searches further
+                self.focus_weak = True
+                self.say(f'{label}: no clear sharpness peak (peak {top / min(v for _, v in pts):.2f} x its lowest '
+                         f'value): F from the beam width in the last step')
         # 4. enough points around the peak for the spline: half a coarse step on each side of the best one
         for _ in range(FOCUS_SPLINE_MIN_PTS):
             pts, i = best()
@@ -594,6 +613,75 @@ class Calibrator:
         self.rig.move_f(f_best)
         self.focus_fit = [(f, v / top) for f, v in fit] if fit else []   # for the report
         return f_best, [(f, v / top) for f, v in pts]
+
+    def fine_focus(self, label, px_um, f0):
+        """Last step: F for the narrowest light sheet, with the ETL sweep running at the solved offset and amplitude
+        (the sheet is then uniform, and its median FWHM along the image is what an acquisition gets). Detection
+        defocus adds in quadrature, so FWHM^2 is a parabola in F: f0 (the sharpness peak) and +/- FINE_STEP x the
+        coarse step, outwards while the narrowest beam is at an end, then the vertex of a parabola through FWHM^2,
+        measured, and fitted again. A faint beam can fool the sharpness metric (5x benchtop, Left arm in water: a
+        spike in one image put F where the beam was 39-42 um wide; 207 um away it was 12 um). Returns
+        (F, [(F, median FWHM)], beam measurement at F); F is f0 when the FWHM hardly changes (FINE_GAIN_MIN)."""
+        lo, hi = self.rig.f_limits()
+        step = FINE_STEP * float(np.clip(F_STEP_UM * 2.0 / getattr(self, 'mag', 2.0), *F_STEP_LIMITS_UM))
+        seen, rs = {}, {}
+
+        def m(f):
+            f = round(float(np.clip(f, lo, hi)), 1)
+            if f not in seen:
+                self.check_abort()
+                self.say(f'{label}: focus fine-tune, F = {f:.0f} um')
+                self.rig.move_f(f)
+                r = measure(self.image(), px_um)
+                ok = r is not None and r['coverage'] >= COVERAGE_MIN
+                seen[f] = float(np.median(r['fwhm_smooth_um'])) if ok else np.inf
+                rs[f] = r
+            return seen[f]
+
+        for f in (f0, f0 - step, f0 + step):
+            m(f)
+        for _ in range(FINE_MAX_EXTEND_WEAK if getattr(self, 'focus_weak', False) else FINE_MAX_EXTEND):
+            pts = sorted(seen.items())
+            i = int(np.argmin([w for _, w in pts]))
+            if 0 < i < len(pts) - 1:
+                break
+            f = pts[i][0] + (-step if i == 0 else step)
+            if not lo <= f <= hi or round(f, 1) in seen:
+                break
+            m(f)
+        for _ in range(2):   # vertex of FWHM^2 through the narrowest point and its neighbours (all finite points)
+            pts = sorted((f, w) for f, w in seen.items() if np.isfinite(w))
+            if len(pts) < 3:
+                break
+            i = int(np.argmin([w for _, w in pts]))
+            near = pts[max(0, i - 2):i + 3]
+            x, y = np.array(near).T
+            k = np.polyfit(x, y ** 2, 2)
+            if k[0] <= 0:
+                break
+            v = float(np.clip(-k[1] / (2 * k[0]), x.min(), x.max()))
+            if min(abs(v - f) for f in seen) < F_TOL_UM:
+                break
+            m(v)
+        pts = sorted((f, w) for f, w in seen.items() if np.isfinite(w))
+        if len(pts) < 3 or max(w for _, w in pts) < FINE_GAIN_MIN * min(w for _, w in pts):
+            self.say(f'{label}: focus fine-tune: the beam width hardly changes with F, F stays {f0:.0f} um')
+            self.rig.move_f(f0)
+            return f0, pts, rs.get(round(f0, 1))
+        f_best = min(pts, key=lambda q: q[1])[0]
+        x, y = np.array(pts).T
+        i = int(np.argmin(y))
+        near = slice(max(0, i - 2), i + 3)
+        k = np.polyfit(x[near], y[near] ** 2, 2) if len(x[near]) >= 3 else (0, 0, 0)
+        if k[0] > 0 and x[near].min() <= -k[1] / (2 * k[0]) <= x[near].max():
+            f_best = round(float(-k[1] / (2 * k[0])), 1)
+        if min(abs(f_best - f) for f in seen) >= F_TOL_UM:
+            m(f_best)
+        f_best = f_best if f_best in rs and rs[f_best] is not None else min(pts, key=lambda q: q[1])[0]
+        self.rig.move_f(f_best)
+        self.say(f'{label}: focus fine-tune: F {f0:.0f} -> {f_best:.0f} um, median FWHM {seen.get(round(f0, 1), np.nan):.1f} '
+                 f'-> {seen[f_best]:.1f} um ({len(seen)} images)')
+        return f_best, sorted(seen.items()), rs[f_best]
 
     def offset(self, arm, px_um, label, v_start):
         """ETL offset (amplitude 0) that puts the waist in the middle of the image. The waist position (vertex
@@ -811,7 +899,14 @@ class Calibrator:
                     self.start_phase('sweep')
                     off, amp, r, info = self.refine(arm, off, px_um, label, um_per_v, r0)
                     track = info['track']
+                    f_sharp, fine_curve = f, []
+                    if self.focus_enabled:   # last: F for the narrowest swept sheet (fine_focus())
+                        f, fine_curve, r_fine = self.fine_focus(label, px_um, f)
+                        r = r_fine if r_fine is not None and r_fine['coverage'] >= COVERAGE_MIN else r
+                        if f_found.get(laser) == f_sharp:
+                            f_found[laser] = f
                     ch = dict(zoom=zoom, laser=laser, arm=arm, f_um=f, focus_optimized=self.focus_enabled,
+                              f_sharp_um=f_sharp, fine_curve=[(a, b) for a, b in fine_curve if np.isfinite(b)],
                               offset=off, amplitude=amp,
                               offset_static=off_static, amplitude_search=info['amplitude_start'], track=track,
                               refine_curve=sorted((q['offset'], q['amplitude'], q['max_fwhm_um']) for q in track),
