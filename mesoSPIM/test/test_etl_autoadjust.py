@@ -561,3 +561,82 @@ def test_focus_ignores_a_large_particle_in_the_start_image(monkeypatch):
     cal = ea.Calibrator(rig); cal.mag = mag
     fb, curve = cal.focus(f_start, rig.pixel_size(zoom), 'sim')
     assert abs(fb - f0) < 10, (fb, f0, curve)
+
+
+def _file_with(tmp_path, rows):
+    path = _file(tmp_path)
+    with open(path, 'a') as f:
+        for r in rows:
+            f.write(r + '\n')
+    return path
+
+
+def test_next_laser_starts_from_the_last_lasers_offset(tmp_path, monkeypatch):
+    """Benchtop, water: the file's 561 / 5x Right offset was from another medium (3.73 V, the waist at 2.77 V); the
+    faint, spread-out beam was seen only 1 mm out of focus and the offset search ran to the 4 V limit. The second
+    laser on an arm now starts from the first one's offset."""
+    monkeypatch.setattr(ea, 'N_FRAMES', 1)
+    path = _file_with(tmp_path, ['1x;561 nm;4x;3.7;0.2;3.7;0.2;'])   # a stale 561 row, 1.15 V off
+    rig, msgs = FaintRig(min_intensity=0, max_off_v=0.6), []
+    res = ea.run_with_restore(rig, dict(lasers=['488 nm', '561 nm'], zooms=['4x'], filter='Empty', arms=['Left'],
+                                        file=path), progress=msgs.append)
+    assert res['ok'], res['message']
+    assert any('561 nm / Left: start ETL offset' in m and 'not the file value 3.700 V' in m for m in msgs)
+    assert not any('561 nm / Left: no beam seen' in m for m in msgs)
+    c = next(c for c in res['channels'] if c['laser'] == '561 nm')
+    assert abs(c['offset'] - ea.sim_truth(1, 4.0, 'Left')[1]) < 0.02
+
+
+def test_offset_search_rejects_a_line_of_the_wrong_sign(monkeypatch):
+    """With the last laser's waist travel per volt, a fitted line of the other sign (two poorly measured points)
+    is replaced by it, and the waist is still centred."""
+    monkeypatch.setattr(ea, 'N_FRAMES', 1)
+    rig, msgs = SimRig(), []
+    v0 = ea.sim_truth(1, 4.0, 'Left')[1]
+    rig.s.update(zoom='4x', laser='561 nm', galvo=0.0, y=6000.0)
+    measure, first = ea.measure, []
+
+    def bad_probe(img, px_um):   # the probe's waist moved the other way: a line of the other sign
+        r = measure(img, px_um)
+        if r is not None:
+            first.append(r['waist_x_fit_um'])
+            if len(first) == 2:
+                r['waist_x_fit_um'] = 2 * first[0] - first[1]
+        return r
+    monkeypatch.setattr(ea, 'measure', bad_probe)
+    cal = ea.Calibrator(rig)
+    cal.say = msgs.append
+    off, pts, r = cal.offset('Left', rig.pixel_size('4x'), 'sim', v0 + 0.1, gain=ea.SIM_GAIN_UM_PER_V)
+    assert any('does not match the last laser' in m for m in msgs), msgs
+    assert abs(off - v0) < 0.02, (off, v0, pts)
+
+
+def test_channels_adjusted_before_a_failure_can_be_saved(tmp_path, monkeypatch):
+    monkeypatch.setattr(ea, 'N_FRAMES', 1)
+    path = _file_with(tmp_path, ['1x;561 nm;4x;3.7;0.2;3.7;0.2;'])
+    refine = ea.Calibrator.refine
+
+    def fail_561(self, arm, off, px_um, label, um_per_v, r0):
+        if '561' in label:
+            raise ea.AutoadjustError(f'{label}: simulated failure.')
+        return refine(self, arm, off, px_um, label, um_per_v, r0)
+    monkeypatch.setattr(ea.Calibrator, 'refine', fail_561)
+    rig = SimRig()
+    job = dict(lasers=['488 nm', '561 nm'], zooms=['4x'], filter='Empty', arms=['Left'], file=path)
+    res = ea.run_with_restore(rig, job)
+    assert not res['ok'] and res['can_apply'] and res['partial'] and len(res['channels']) == 1
+    assert ea.read_channel_settings(path, '488 nm', '4x') is None          # nothing written yet
+    saved = ea.run_with_restore(rig, dict(job, apply=res['channels']))
+    assert saved['ok'], saved['message']
+    got = ea.read_channel_settings(path, '488 nm', '4x')
+    assert abs(got['etl_l_offset'] - res['channels'][0]['offset']) < 1e-3
+    assert ea.read_channel_settings(path, '561 nm', '4x')['etl_l_offset'] == 3.7   # the failed channel keeps its row
+
+
+def test_focus_peak_always_returns_a_curve_for_the_report():
+    # 4 points: no spline; the Gaussian fallback returns its curve, whose top is at the F it returns
+    pts = [(-165.0, 0.62), (-38.0, 0.97), (0.0, 1.0), (88.0, 0.86)]
+    f, curve = ea.focus_peak(pts)
+    assert curve, 'no curve for the report'
+    cx, cy = np.array(curve).T
+    assert abs(cx[np.argmax(cy)] - f) < 2.0

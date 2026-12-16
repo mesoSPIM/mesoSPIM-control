@@ -72,6 +72,7 @@ FINE_GAIN_MIN = 1.1          # ... used only if the widest measured beam is this
                              # sharpness peak stays: at low zoom the beam hardly changes over the depth of focus)
 CHECK_F_UM = (500.0, 1000.0)   # beam check: also look at the start F +/- these before handing back to the GUI
 OFFSET_RANGE_V = (1.0, 4.0)  # allowed ETL offsets (amplitude 0)
+OFFSET_GAIN_RATIO = 3.0      # offset step: a fitted waist travel per volt this far (or of the other sign) from the last laser's -> that one
 OFFSET_PROBE_V = 0.25        # second offset, from the start one: the waist must move well beyond the noise
 OFFSET_TOL = 0.005           # waist this close to the middle (fraction of the field): done
 OFFSET_MAX_STEPS = 6
@@ -245,7 +246,11 @@ def focus_peak(pts):
     near = [(a, -np.log(b)) for a, b in pts if b >= top / 2]
     fit = _vertex(near) if len(near) >= 3 else None
     if fit and min(a for a, _ in near) <= fit[0] <= max(a for a, _ in near):
-        return float(fit[0]), None
+        # the curve too, for the report: the Gaussian (parabola in log) through the points above half the peak
+        nx, ny = np.array(near).T
+        k = np.polyfit(nx, ny, 2)
+        curve = np.linspace(nx.min(), nx.max(), 201)
+        return float(fit[0]), list(zip(curve, np.exp(-np.polyval(k, curve))))
     return float(x[i]), None
 
 
@@ -591,6 +596,11 @@ class Calibrator:
             f = next((round(pts[i][0] + d, 1) for d in (-step / 2, step / 2)
                       if f_lo <= pts[i][0] + d <= f_hi and min(abs(pts[i][0] + d - x) for x, _ in pts) > step / 4),
                      None)
+            if f is None:   # both half steps are next to points already measured (vertex steps landed there): the
+                # middle of the widest gap between neighbouring points (4x simulated rig: -165, -38, 0, +88 um -> -101)
+                xs = [x for x, _ in pts]
+                gap, j = max((xs[k + 1] - xs[k], k) for k in range(len(xs) - 1))
+                f = round((xs[j] + xs[j + 1]) / 2, 1) if gap > step / 4 else None
             if f is None:
                 break
             m(f)
@@ -683,11 +693,16 @@ class Calibrator:
                  f'-> {seen[f_best]:.1f} um ({len(seen)} images)')
         return f_best, sorted(seen.items()), rs[f_best]
 
-    def offset(self, arm, px_um, label, v_start):
+    def offset(self, arm, px_um, label, v_start, gain=None):
         """ETL offset (amplitude 0) that puts the waist in the middle of the image. The waist position (vertex
         of the FWHM^2 parabola along the beam, also outside the image) is linear in the offset: the start
         offset, one OFFSET_PROBE_V away (towards the middle of the range), then the zero of a line through all
-        points, weighted towards those near the middle (a waist far outside the image is less certain). 3-4 images. Returns (offset, [(offset, waist x)], beam measurement at the offset)."""
+        points, weighted towards those near the middle (a waist far outside the image is less certain). 3-4 images. Returns (offset, [(offset, waist x)], beam measurement at the offset).
+        gain: the waist travel per volt (um/V, signed) of the last laser on this arm and zoom, or None. With it, the
+        probe goes towards the middle, and a line whose slope has the other sign or is more than OFFSET_GAIN_RATIO
+        off is replaced by the gain through the best point (561 Right, benchtop: two poorly measured points, a
+        waist far outside the image imaged 1 mm out of focus, gave a line of the wrong sign, and the search ran to
+        the 4 V limit)."""
         lo, hi = max(OFFSET_RANGE_V[0], ETL_V_LIMITS[0]), min(OFFSET_RANGE_V[1], ETL_V_LIMITS[1])
         set_off = lambda v: self.rig.set_etl(arm, offset=v, amplitude=0.0)
         pts, rs, tried = [], {}, set()
@@ -710,6 +725,8 @@ class Calibrator:
         fov = rs[pts[0][0]]['fov_um']
         center = fov / 2
         probe = OFFSET_PROBE_V if pts[0][0] <= (lo + hi) / 2 else -OFFSET_PROBE_V
+        if gain:   # towards the middle, as the last laser's waist travel says
+            probe = OFFSET_PROBE_V * float(np.sign((center - pts[0][1]) / gain) or 1.0)
         for _ in range(OFFSET_MAX_STEPS):
             best = sorted(pts, key=lambda q: abs(q[1] - center))
             if abs(best[0][1] - center) <= OFFSET_TOL * fov and len(best) > 1:   # 2 points: the gain (um/V)
@@ -721,6 +738,10 @@ class Calibrator:
             else:
                 v, x = np.array(best).T
                 k = np.polyfit(v, x, 1, w=1 / (np.abs(x - center) + fov / 4))
+                if gain and not 1 / OFFSET_GAIN_RATIO < k[0] / gain < OFFSET_GAIN_RATIO:
+                    self.say(f'{label}: waist travel {k[0] / 1000:+.2f} mm/V does not match the last laser\'s '
+                             f'{gain / 1000:+.2f} mm/V: its value is used')
+                    k = (gain, best[0][1] - gain * best[0][0])
                 if k[0] == 0:
                     raise AutoadjustError(f'{label}: the ETL offset does not move the beam waist.')
                 v = float(np.clip((center - k[1]) / k[0], lo, hi))
@@ -861,6 +882,7 @@ class Calibrator:
             rig.set_galvo_amplitude(0.0)   # after the zoom: a zoom change can rescale the galvo amplitude
             px_um = rig.pixel_size(zoom)
             f_found = {}
+            prev_off = {}   # arm -> (static centring offset, waist travel um/V) of the last laser adjusted at this zoom
             for arm in arms:
                 rig.set_shutter(arm)
                 for laser in job['lasers']:
@@ -870,6 +892,14 @@ class Calibrator:
                     stored = read_channel_settings(job['file'], laser, zoom) if os.path.isfile(job['file']) else None
                     key = 'etl_l_offset' if arm == 'Left' else 'etl_r_offset'
                     off_start = stored[key] if stored else rig.etl(arm)[0]
+                    prior = prev_off.get(arm)
+                    if prior:   # the waist position hardly depends on the laser (Left, 5x: 488 2.410 V, 561 2.412 V); a
+                        # file value may be from another medium (561 Right, water: file 3.73 V, the waist was at 2.77 V)
+                        if abs(prior[0] - off_start) > 0.05:
+                            self.say(f'{label}: start ETL offset {prior[0]:.3f} V (as the last laser on this arm), '
+                                     f'not the file value {off_start:.3f} V')
+                        off_start = prior[0]
+                    gain = prior[1] if prior else None
                     rig.set_etl(arm, offset=off_start, amplitude=0.0)
                     f_start = f_found.get(laser) or (stored or {}).get('f_abs') or rig.f()
                     t0 = time.time()
@@ -881,20 +911,21 @@ class Calibrator:
                     self.start_phase('offset')
                     if self.focus_enabled:
                         try:
-                            off, off_curve, r0 = self.offset(arm, px_um, label, off_start)
+                            off, off_curve, r0 = self.offset(arm, px_um, label, off_start, gain)
                         except NoBeam:   # not visible at the start F: find it by focusing first
                             f_start, _ = self.focus(f_start, px_um, label)
-                            off, off_curve, r0 = self.offset(arm, px_um, label, off_start)
+                            off, off_curve, r0 = self.offset(arm, px_um, label, off_start, gain)
                         f, f_curve = self.focus(f_start, px_um, label)
                         f_found.setdefault(laser, f)
                     else:   # the focus stays where the operator set it
-                        off, off_curve, r0 = self.offset(arm, px_um, label, off_start)
+                        off, off_curve, r0 = self.offset(arm, px_um, label, off_start, gain)
                         f, f_curve = f_start, []
                     pts = np.array(off_curve, dtype=float)   # gain: a waist far outside the image is poorly located
                     near = pts[np.abs(pts[:, 1] - r0['fov_um'] / 2) <= r0['fov_um']]
                     pts = near if len(near) > 1 and np.ptp(near[:, 0]) > 0.02 else pts
                     um_per_v = np.polyfit(pts[:, 0], pts[:, 1], 1)[0]
                     off_static = off
+                    prev_off[arm] = (off_static, float(um_per_v))
                     r0 = self.measure_at(lambda v: rig.set_etl(arm, offset=v, amplitude=0.0), off, px_um) or r0   # focused
                     self.start_phase('sweep')
                     off, amp, r, info = self.refine(arm, off, px_um, label, um_per_v, r0)
@@ -996,8 +1027,9 @@ def go_to_final_channel(rig, last):
 
 
 def apply_results(rig, job):
-    """Save the channels of a run that failed only on the beam uniformity (job['apply'], the operator's choice in
-    the report window), and leave the microscope in focus on the last of them, as after a successful run."""
+    """Save the channels of a run that failed (job['apply'], the operator's choice in the report window): all of
+    them when it failed only on the beam uniformity, or those adjusted before a channel failed (the others keep
+    their stored values: write_results()). Leaves the microscope in focus on the last of them, as after a success."""
     channels = job.pop('apply')
     result = dict(ok=False, message='', channels=channels, warnings=[], job=job, no_beam=False, can_apply=False)
     try:
@@ -1044,8 +1076,9 @@ def run_with_restore(rig, job, progress=None, abort=None, status=None):
     except NotUniform as e:   # all channels are there: the operator may save them anyway
         result['message'], result['can_apply'] = str(e), True
         result['warnings'] = lr_warnings(cal.channels) + drift_warnings(cal.channels)
-    except AutoadjustError as e:
+    except AutoadjustError as e:   # the channels adjusted before the failure may be saved (the others keep theirs)
         result['message'] = str(e)
+        result['can_apply'] = result['partial'] = bool(cal.channels)
     except Exception as e:   # hardware errors: report, still restore
         logger.exception('ETL autoadjust failed')
         result['message'] = f'ETL adjustment failed: {type(e).__name__}: {e}'

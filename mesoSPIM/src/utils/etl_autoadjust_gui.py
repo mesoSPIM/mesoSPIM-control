@@ -210,7 +210,8 @@ def caption_blocks(result, arms_run):
          "running at the solved offset and amplitude: F for the narrowest light sheet (median FWHM along the image): "
          "steps of half the coarse step, outwards while the narrowest is at an end, "
          "then the vertex of a parabola through FWHM^2 (defocus adds in quadrature); used only when the widest beam "
-         "is 10 % wider than the narrowest, else the sharpness peak stays. Big circle: the best F found (F - best F = 0). "
+         "is 10 % wider than the narrowest, else the sharpness peak stays. Circle with a black edge, in the channel's "
+         "colour: the best F found. F is relative to the best F of the arm's first channel (the axis label gives it). "
          + (f"F stored: {arms_run[0]} arm." if job.get('focus', True)
             else "F: not optimized, not moved, not saved (switched off).")),
         ("ETL offset: waist to the image middle.",
@@ -291,7 +292,10 @@ def summary_rows(result, chars):
     own = lambda line: 'beam not uniform' not in line
     message = [l for l in result['message'].replace('. Saved to ', '.\nSaved to ').splitlines() if own(l)]
     n_fail = sum(c['uniformity'] > u_max for c in channels)
-    if result.get('can_apply'):
+    if result.get('partial'):
+        message.insert(0, f'The run stopped at a channel that failed: nothing was saved yet. The {len(channels)} '
+                          f'channel(s) adjusted before it can be saved.')
+    elif result.get('can_apply'):
         message.insert(0, f'Beam not uniform in {n_fail} of {len(channels)} channels (max/min FWHM > {u_max}): '
                           'nothing was saved yet.')
     rows = [(w, None, 'head' if i == 0 else 'text')
@@ -421,20 +425,23 @@ def report_figure(result):
         # the beam images: an inset right under the optimized-beam panel, its full width, on its x axis
         strip = 0.1 * max(len(mine), 1)
         ab = a0.inset_axes((0, -0.03 - strip, 1, strip), sharex=a0)
+        # one F axis for all channels of the arm: relative to the first one's best F (best F differs by channel)
+        f_ref = next((c['f_um'] for c in mine if len(c['focus_curve'])), 0.0)
+        ref_name = next((f"{c['zoom']} {c['laser']}" for c in mine if len(c['focus_curve'])), '')
         for c in mine:
             name = f"{c['zoom']} {c['laser']}"
             col = f"C{keys.index((c['zoom'], c['laser'])) % 10}"
             if len(c['focus_curve']):
                 f, w = np.array(c['focus_curve'], dtype=float).T
-                a1.plot(f - c['f_um'], w, color=col, label=name, ls='none', marker='o', ms=4)   # measured
+                a1.plot(f - f_ref, w, color=col, label=name, ls='none', marker='o', ms=4)   # measured
                 if c.get('focus_fit'):   # the smoothing spline whose peak is the best F
                     f, w = np.array(c['focus_fit'], dtype=float).T
-                    a1.plot(f - c['f_um'], w, color=col, ls='--', lw=1.3)
+                    a1.plot(f - f_ref, w, color=col, ls='--', lw=1.3)
                 # the best F after the final fine-tune (F - best F = 0), on the sharpness curve
                 fx, fy = (np.array(c['focus_fit'], dtype=float).T if c.get('focus_fit')
                           else np.array(sorted(c['focus_curve']), dtype=float).T)
-                a1.plot([0.0], [float(np.interp(c['f_um'], fx, fy))], ls='none', marker='o', ms=14,
-                        mfc='#2ca02c', mec='black', mew=1.2, zorder=5)
+                a1.plot([c['f_um'] - f_ref], [float(np.interp(c['f_um'], fx, fy))], ls='none', marker='o', ms=9,
+                        mfc=col, mec='black', mew=1.2, zorder=5)
             else:   # F optimization was off
                 a1.plot([], [], color=col, label=f'{name}: F not optimized (switched off)', **line)
             v, x = np.array(c['offset_curve'], dtype=float).T
@@ -459,7 +466,8 @@ def report_figure(result):
                                 label=None if ara.patches else 'grey: sheet < 10 % thicker than at the waist')
             plot_beam_profile(a0, c, name, col)
         ao.axhline(0, color='0.4', lw=0.8)
-        a1.set(title='Best focus', xlabel='F - best F (um)', ylabel='sharpness / peak (DCT Shannon)')
+        a1.set(title='Best focus', ylabel='sharpness / peak (DCT Shannon)',
+               xlabel=f'F - {f_ref:.0f} um (best F of {ref_name}) (um)' if ref_name else 'F (um)')
         ao.set(title='ETL offset: waist to the image middle', xlabel='ETL offset (V)',
                ylabel='waist - middle (mm)')
         a2.set(title='Sweep solve: largest FWHM at each step', xlabel='time (s)', ylabel='largest FWHM (um)')
@@ -491,7 +499,7 @@ def report_figure(result):
                       a1.plot([], [], ls='--', lw=1.3, color='0.4')[0]]
                 l += ['sharpness, measured (ETL static)', 'smoothing spline']
             if any(len(c['focus_curve']) for c in mine):
-                h += [a1.plot([], [], ls='none', marker='o', ms=10, mfc='#2ca02c', mec='black', mew=1.2)[0]]
+                h += [a1.plot([], [], ls='none', marker='o', ms=9, mfc='0.6', mec='black', mew=1.2)[0]]
                 l += ['best F (after the fine-tune, thinnest swept sheet)']
             a1.legend(h, l, fontsize=7, frameon=False)
             for axx in (aro, ara):
@@ -517,8 +525,14 @@ class ReportWindow(QtWidgets.QDialog):
         self.fig = report_figure(result)
         lay = QtWidgets.QVBoxLayout(self)
         can_apply = bool(result.get('can_apply') and result['channels'])
+        partial = bool(result.get('partial'))
+        apply_text = 'Save the adjusted channels' if partial else 'Save these values anyway'
         if can_apply:
             note = QtWidgets.QLabel(
+                ('Nothing was saved yet. The run stopped at a channel that failed (see the top of the report). '
+                 f'"{apply_text}" writes the {len(result["channels"])} channel(s) adjusted before it (ETL values and '
+                 'the Left-arm F) to the channel settings file; the other channels keep their stored values. The '
+                 'microscope then moves to the focus found.') if partial else
                 'Nothing was saved yet. The beam is less uniform than the pass limit, but the ETL values found are '
                 'the best for this beam. "Save these values anyway" writes them (and the Left-arm F) to the channel '
                 'settings file and moves the microscope to the focus found.')
@@ -535,7 +549,7 @@ class ReportWindow(QtWidgets.QDialog):
         scroll.setWidget(canvas)
         lay.addWidget(scroll)
         row = QtWidgets.QHBoxLayout()
-        for text, slot in ((('Save these values anyway', self._apply),) if can_apply else ()) + (
+        for text, slot in (((apply_text, self._apply),) if can_apply else ()) + (
                 ('Save as PNG...', self.save), ('Repeat ETL adjustment', self._repeat), ('Close', self.accept)):
             b = QtWidgets.QPushButton(text)
             b.setStyleSheet('font-size: 14pt')
@@ -655,7 +669,7 @@ class EtlAutoadjust(QtCore.QObject):
             return
         report = ReportWindow(self.mw, result)
         report.exec_()
-        if report.apply:   # failed only on the uniformity: the operator saves the values anyway (Core thread)
+        if report.apply:   # the operator saves the values anyway, or the channels adjusted before a failure (Core thread)
             if self._idle():
                 self._run(dict(job, apply=result['channels'], applied=True))
         elif report.repeat:
