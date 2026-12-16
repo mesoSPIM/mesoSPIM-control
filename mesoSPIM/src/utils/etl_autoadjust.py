@@ -59,6 +59,11 @@ FOCUS_ROI_HALF_PX = 128      # focus metric: rows of the beam +/- this, the full
 FOCUS_DESPIKE_PX = 31        # focus metric on the running median along the beam: spots shorter than ~half this drop out
 FOCUS_GAIN_MIN = 1.5         # the metric at the best F must be this x its lowest value seen, else "no focus found"
 FOCUS_SPLINE_MIN_PTS = 5     # the peak is fitted with a smoothing spline: at least this many points (added near the peak)
+FOCUS_NEIGHBOUR_MIN = 0.7    # a measured neighbour of the sharpest point below this x its metric: the peak is narrower than
+                             # the spacing there, so the midpoint is measured (5x benchtop: 1.0 at the best F, 0.41 and 0.36
+                             # one 100 um step away; the spline peak was then only known to about +/- 50 um)
+FOCUS_REFINE_MIN_UM = 20.0   # ... down to this spacing
+FOCUS_REFINE_MAX = 4         # at most this many such extra images
 CHECK_F_UM = (500.0, 1000.0)   # beam check: also look at the start F +/- these before handing back to the GUI
 OFFSET_RANGE_V = (1.0, 4.0)  # allowed ETL offsets (amplitude 0)
 OFFSET_PROBE_V = 0.25        # second offset, from the start one: the waist must move well beyond the noise
@@ -78,7 +83,10 @@ UNIFORMITY_MAX = ASLM_UNIFORMITY_MAX   # max / min FWHM along the beam: 1.3, 30 
 COVERAGE_MIN = 0.8           # the beam must be measured over this fraction of the field of view
 CENTER_TOL = 0.05            # waist centring tolerance, fraction of the field of view
 LR_F_WARN_UM = 20.0          # Left/Right focus difference above this: warning in the report
-INTENSITY = 20               # laser intensity, %; halved on saturation
+INTENSITY = 50               # start laser intensity, %; raised for a faint beam (BEAM_SIGNAL_TARGET), halved on saturation
+BEAM_SIGNAL_TARGET = 2000    # counts above background at the beam's peak (median along it) to aim for once it is seen: a
+                             # beam barely seen (on the benchtop in water, 488 nm 5x at 20 %: 60 counts on 280) vanishes when
+                             # the next steps defocus it, and the offset search then fails ("beam waist not found next to")
 INTENSITY_MAX = 100          # beam search: no beam at INTENSITY -> this (clear media, e.g. water, scatter little)
 SEARCH_OFFSETS_V = (1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0)   # beam search, last: ETL offsets (amplitude 0) at each F
 N_FRAMES = 3                 # snaps per setting, median
@@ -124,6 +132,7 @@ def measure(img, px_um):
     found = profs.max(axis=1) - bg > 5 * noise
     if found.sum() < 4:
         return None
+    signal = float(np.median((profs.max(axis=1) - bg)[found]))   # the beam's peak above background, counts
     peaks = profs.argmax(axis=1)[found]
     r = int(np.median(peaks))
     half = max(32, H // 8) + int(peaks.max() - peaks.min()) // 2
@@ -134,6 +143,7 @@ def measure(img, px_um):
         logger.debug(f'ETL autoadjust: no beam fit ({e})')
         return None
     res['fov_um'] = W * px_um
+    res['signal'] = signal
     res['coverage'] = (res['x_um'][-1] - res['x_um'][0]) / res['fov_um'] if len(res['x_um']) > 1 else 0.0
     fw = median_filter(res['fwhm_um'], size=5, mode='nearest')
     res['fwhm_smooth_um'] = fw
@@ -182,6 +192,22 @@ def focus_metric(img, row=None):
     roi = a[max(0, row - FOCUS_ROI_HALF_PX):min(H, row + FOCUS_ROI_HALF_PX)]
     roi = median_filter(roi - np.median(roi), size=(1, FOCUS_DESPIKE_PX), mode='mirror')   # along the beam; mirror: an edge spot is not repeated
     return float(shannon_dct(roi)), row
+
+
+def focus_refine_points(pts, f_lo=-np.inf, f_hi=np.inf):
+    """The F to measure next around a peak that is sharper than the point spacing: the midpoint between the
+    sharpest point and each measured neighbour whose metric is below FOCUS_NEIGHBOUR_MIN x the peak, while that gap
+    is wider than FOCUS_REFINE_MIN_UM. [] when the peak is resolved. pts: [(F, metric)]."""
+    pts = sorted(pts)
+    i = max(range(len(pts)), key=lambda j: pts[j][1])
+    f0, top = pts[i]
+    out = []
+    for j in (i - 1, i + 1):
+        if 0 <= j < len(pts) and pts[j][1] < FOCUS_NEIGHBOUR_MIN * top and abs(pts[j][0] - f0) > FOCUS_REFINE_MIN_UM:
+            f = round((f0 + pts[j][0]) / 2, 1)
+            if f_lo <= f <= f_hi:
+                out.append(f)
+    return out
 
 
 def focus_peak(pts):
@@ -362,6 +388,22 @@ class Calibrator:
         setter(value)
         return measure(self.image(), px_um)
 
+    def brighten(self, label, px_um):
+        """A beam just seen: raise the laser until its peak is BEAM_SIGNAL_TARGET counts above the background
+        (proportional steps, the laser power is not linear in the setting near its threshold; at most INTENSITY_MAX).
+        A faint beam is lost when the ETL offset and focus steps defocus it. image() halves it again on saturation."""
+        for _ in range(4):
+            r = measure(self.image(), px_um)
+            if r is None or r['signal'] >= BEAM_SIGNAL_TARGET or self.intensity >= INTENSITY_MAX:
+                return
+            new = int(min(INTENSITY_MAX, np.ceil(self.intensity * min(4.0, BEAM_SIGNAL_TARGET / max(r['signal'], 1.0)))))
+            if new <= self.intensity:
+                return
+            self.say(f'{label}: faint beam ({r["signal"]:.0f} counts above background): laser intensity '
+                     f'{self.intensity} -> {new} %')
+            self.intensity = new
+            self.rig.set_intensity(new)
+
     def check_beam(self, arm, label, px_um, f_start, off_start):
         """Before optimizing: the beam must be visible in the image. Looks at the current F (where the operator may
         have focused it), the start F and CHECK_F_UM around it, at the start ETL offset (amplitude 0); then with
@@ -391,6 +433,7 @@ class Calibrator:
 
         def found(f, off):
             self.say(f'{label}: beam visible (F = {f:.0f} um, ETL offset {off:.2f} V, laser {self.intensity} %)')
+            self.brighten(label, px_um)
             return f, off
 
         for f in fs:                               # 1. as set up
@@ -434,7 +477,8 @@ class Calibrator:
         parabola there: the start F and +/- the coarse step (F_STEP_UM at 2x, x 2 / magnification), outwards while
         the best point is at an end, then the vertex of the parabola through the best point and its neighbours,
         measured, until it is within F_TOL_UM of a measured F; then at least FOCUS_SPLINE_MIN_PTS points (half
-        steps next to the best one) and the peak of a smoothing spline through all of them (focus_peak()).
+        steps next to the best one); midpoints next to a peak sharper than the spacing (focus_refine_points(), at most
+        FOCUS_REFINE_MAX images); the peak of a smoothing spline through all of them (focus_peak()).
         Returns (best F, [(F, metric / its peak)]); the spline is in self.focus_fit."""
         self.start_phase('focus')
         lo, hi = self.rig.f_limits()
@@ -531,9 +575,19 @@ class Calibrator:
             if f is None:
                 break
             m(f)
+        # 5. a peak sharper than the point spacing (high zoom, or a coarse step for this objective): midpoints next to
+        # it until both neighbours are within FOCUS_NEIGHBOUR_MIN of the peak (focus_refine_points())
+        extra = 0
+        while extra < FOCUS_REFINE_MAX:
+            new = [f for f in focus_refine_points(best()[0], f_lo, f_hi) if f not in seen][:FOCUS_REFINE_MAX - extra]
+            if not new:
+                break
+            for f in new:
+                m(f)
+            extra += len(new)
         pts, i = best()
         top = pts[i][1]
-        # 5. the peak of a smoothing spline through all points (focus_peak())
+        # 6. the peak of a smoothing spline through all points (focus_peak())
         f_best, fit = focus_peak(pts)
         f_best = round(f_best, 1)
         self.save_focus_image(label, f_best, None, None)   # the CSV gets the F found

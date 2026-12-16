@@ -467,3 +467,55 @@ def test_no_beam_anywhere_says_what_was_tried(tmp_path, monkeypatch):
     res = ea.run_with_restore(SimRig(beam=False), dict(lasers=['561 nm'], zooms=['4x'], filter='Empty', arms=['Left'],
                                                       file=_file(tmp_path)))
     assert res['no_beam'] and 'laser up to 100 %' in res['message'] and '1.0..4.0 V' in res['message']
+
+
+class DimRig(SimRig):
+    """A weakly scattering medium: the beam's counts above the background scaled by k."""
+    def __init__(self, k):
+        super().__init__()
+        self.k = k
+
+    def snap(self):
+        img = super().snap().astype(float)
+        return (100 + (img - 100) * self.k).clip(0, 65535).astype(np.uint16)
+
+
+def test_a_faint_beam_that_is_seen_gets_more_laser_power(tmp_path, monkeypatch):
+    """Benchtop, water, 488 nm 5x at 20 %: the beam was just seen (60 counts above 280), then lost when the offset
+    step defocused it. Once seen, the laser goes up until the beam is BEAM_SIGNAL_TARGET counts above background."""
+    monkeypatch.setattr(ea, 'N_FRAMES', 1)
+    rig, msgs = DimRig(0.15), []
+    res = ea.run_with_restore(rig, dict(lasers=['561 nm'], zooms=['4x'], filter='Empty', arms=['Left'],
+                                        file=_file(tmp_path)), progress=msgs.append)
+    assert res['ok'], res['message']
+    raised = [m for m in msgs if 'faint beam' in m]
+    assert raised and f'-> {res["channels"][0]["intensity"]} %' in raised[-1]
+    assert ea.INTENSITY < res['channels'][0]['intensity'] <= ea.INTENSITY_MAX
+
+
+def test_a_peak_sharper_than_the_focus_step_gets_midpoints():
+    # 5x benchtop, 2026-12-16 (metric / peak): the neighbours of the best F are at 0.41 and 0.36
+    curve = [(-5621, 0.407), (-5521, 1.0), (-5421, 0.355), (-5321, 0.277), (-5221, 0.299)]
+    assert ea.focus_refine_points(curve) == [-5571.0, -5471.0]
+    # resolved: both neighbours within FOCUS_NEIGHBOUR_MIN of the peak; or the gap already at FOCUS_REFINE_MIN_UM
+    assert ea.focus_refine_points([(-5571, 0.8), (-5521, 1.0), (-5471, 0.75)]) == []
+    assert ea.focus_refine_points([(-5540, 0.3), (-5521, 1.0), (-5502, 0.3)]) == []
+    assert ea.focus_refine_points(curve, f_lo=-5550) == [-5471.0]   # never outside the F limits
+
+
+def test_focus_search_resolves_a_sharp_peak(tmp_path, monkeypatch):
+    """A focus much sharper than the coarse step (the metric falls to ~0.3 within 40 um): the extra midpoints put
+    the best F within a few um of the truth, with at most FOCUS_REFINE_MAX more images."""
+    monkeypatch.setattr(ea, 'N_FRAMES', 1)
+    rig = SimRig()
+    zoom, laser = '4x', '561 nm'
+    mag = ea.magnification(zoom); f0, v0 = ea.sim_truth(1, mag, 'Left')
+    rig.s.update(zoom=zoom, laser=laser, galvo=0.0, y=6000.0); rig.s['etl']['Left'] = [v0, 0.0]
+    cal = ea.Calibrator(rig); cal.mag = mag
+    sharp = lambda img, row=None: (float(np.exp(-((rig.s['f'] - f0) / 40.0) ** 2) + 0.3), 128)
+    monkeypatch.setattr(ea, 'focus_metric', sharp)
+    msgs = []
+    cal.say = msgs.append
+    fb, curve = cal.focus(f0 + 37, rig.pixel_size(zoom), 'sim')
+    assert abs(fb - f0) < 10, (fb, f0, curve)
+    assert len(curve) <= 6 + ea.FOCUS_REFINE_MAX

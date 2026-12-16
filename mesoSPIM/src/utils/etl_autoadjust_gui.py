@@ -203,7 +203,8 @@ def caption_blocks(result, arms_run):
          "px around the beam, the full image width), as the Optimizer's autofocus (Royer et al. 2016); higher is "
          "sharper, independent of the laser power. Small bright spots (particles in the beam) are clipped first. "
          "ETL ramp off (static beam). Search: coarse steps (250 um at 2x, x 2 / zoom), then the vertex of a "
-         "Gaussian through the sharpest point and its neighbours, then at least 5 points around the peak and a cubic "
+         "Gaussian through the sharpest point and its neighbours, then at least 5 points around the peak (and midpoints "
+         "next to a peak sharper than the spacing: a neighbour below 70 % of it) and a cubic "
          "smoothing spline through all of them (smoothness by generalized cross-validation): its peak is the best F "
          "(5-10 images). Dots: the metric / its peak, measured; dashed: the spline; F - best F = 0 is the focus found. "
          + (f"F stored: {arms_run[0]} arm." if job.get('focus', True)
