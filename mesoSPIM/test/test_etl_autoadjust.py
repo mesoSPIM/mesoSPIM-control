@@ -368,3 +368,44 @@ def test_without_focus_optimization_no_beam_does_not_search_in_f(tmp_path):
     res = ea.run_with_restore(rig, dict(lasers=['488 nm'], zooms=['4x'], filter='Empty', file=_file(tmp_path),
                                         focus=False))
     assert res['no_beam'] and not moves and 'focus by hand' in res['message']
+
+
+def test_right_arm_only_keeps_left_values_and_stores_right_f(tmp_path, monkeypatch):
+    """Only the Right arm selected: the Left ETL values stay as stored, F is the Right arm's, the report says so."""
+    monkeypatch.setattr(ea, 'N_FRAMES', 1)
+    path = str(tmp_path / 'channels.csv')
+    with open(path, 'w') as f:
+        f.write('Objective;Wavelength;Zoom;ETL-Left-Offset;ETL-Left-Amp;ETL-Right-Offset;ETL-Right-Amp;F-Absolute-um\n'
+                '1x;561 nm;4x;1.234;0.321;2.0;0.5;111.0\n')
+    rig = SimRig()
+    res = ea.run_with_restore(rig, dict(lasers=['561 nm'], zooms=['4x'], filter='Empty', file=path, arms=['Right']))
+    assert res['ok'], res['message']
+    assert {c['arm'] for c in res['channels']} == {'Right'}
+    assert rig.s['arm'] == 'Right'
+    row = read_channel_settings(path, '561 nm', '4x')
+    assert (row['etl_l_offset'], row['etl_l_amplitude']) == (1.234, 0.321)
+    assert abs(row['etl_r_offset'] - ea.sim_truth(1, 4.0, 'Right')[1]) < 0.02
+    assert abs(row['f_abs'] - res['channels'][0]['f_um']) < 0.1
+    pytest.importorskip('PyQt5')
+    from src.utils.etl_autoadjust_gui import report_figure
+    fig = report_figure(res)
+    text = ' '.join(' '.join(t.get_text().split()) for ax in fig.get_axes() for t in ax.texts)   # caption wraps
+    assert 'Arms adjusted: Right' in text and 'F stored: Right arm.' in text
+    head, top, _ = fig.subfigs                     # summary, the arm columns, the caption
+    assert [s._suptitle.get_text() for s in top.subfigs] == ['Left arm', 'Right arm']   # two columns kept
+    assert any(t.get_text().startswith('Saved to ') for ax in head.axes for t in ax.texts)
+    assert any('Left arm not adjusted' in t.get_text() for ax in fig.get_axes() for t in ax.texts)
+
+
+def test_progress_bar_fraction_and_time_left(tmp_path, monkeypatch):
+    """status(fraction, seconds left): never backwards, 1 and 0 s at the end; the time per channel is measured."""
+    monkeypatch.setattr(ea, 'N_FRAMES', 1)
+    seen = []
+    res = ea.run_with_restore(SimRig(), dict(lasers=['488 nm', '561 nm'], zooms=['4x'], filter='Empty',
+                                             file=_file(tmp_path)), status=lambda f, s: seen.append((f, s)))
+    assert res['ok'], res['message']
+    fr = [f for f, _ in seen]
+    assert all(b >= a - 1e-9 for a, b in zip(fr, fr[1:])) and 0 <= fr[0] < 0.25
+    assert seen[-1] == (1.0, 0.0)
+    # 4 channels (2 lasers x 2 arms): a quarter each
+    assert any(abs(f - 0.25) < 0.02 for f in fr) and any(abs(f - 0.75) < 0.02 for f in fr)

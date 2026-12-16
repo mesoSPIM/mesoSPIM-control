@@ -98,6 +98,7 @@ class mesoSPIM_Core(QtCore.QObject):
     sig_offer_channel_f_position = QtCore.pyqtSignal(dict)
     # Automated ETL adjustment (utils/etl_autoadjust.py): progress text, and the result dict at the end
     sig_etl_autoadjust_progress = QtCore.pyqtSignal(str)
+    sig_etl_autoadjust_status = QtCore.pyqtSignal(float, float)   # fraction done, seconds left (estimate)
     sig_etl_autoadjust_done = QtCore.pyqtSignal(object)
 
     sig_remote_control_started = QtCore.pyqtSignal(bool, str)  # Remote Control tab: a transport started (ok, message)
@@ -561,7 +562,8 @@ class mesoSPIM_Core(QtCore.QObject):
         """Automated ETL adjustment in the Core thread; job from etl_autoadjust_gui.SetupDialog plus 'abort'
         (threading.Event). Restores the microscope state and emits sig_etl_autoadjust_done(result)."""
         from .utils.etl_autoadjust import CoreRig, run_with_restore
-        result = run_with_restore(CoreRig(self), job, self.sig_etl_autoadjust_progress.emit, job.get('abort'))
+        result = run_with_restore(CoreRig(self), job, self.sig_etl_autoadjust_progress.emit, job.get('abort'),
+                                  self.sig_etl_autoadjust_status.emit)
         self.sig_etl_autoadjust_done.emit(result)
 
     @QtCore.pyqtSlot(dict)

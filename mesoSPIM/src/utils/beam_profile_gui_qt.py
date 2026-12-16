@@ -45,6 +45,27 @@ TILT_WARN_DEG = 2.0
 GAUSS_SHAPE = 0.5887              # FWHM / 1/e^2 full width of a Gaussian: sqrt(ln2 / 2)
 SHAPE_DIST = (1.0, 1.5, 2.0)      # distances from the focus where the shape is measured, x measured length
 SA_NONE, SA_STRONG = 0.10, 0.25   # |upstream - downstream| shape: below: no SA seen; above: strong
+# ASLM: max / min FWHM along the beam accepted, 30 % widening (1.1 was not reachable at 5x on the benchtop).
+# The ETL adjustment's pass limit (etl_autoadjust.UNIFORMITY_MAX) is this value.
+ASLM_UNIFORMITY_MAX = 1.3
+# Min / max markers and level lines of the ASLM FWHM plot, shared with the ETL adjustment report: red triangles
+# (shape tells them apart), level lines in the profile's colour told apart by their dash style.
+MIN_MARK = dict(marker="v", ms=9, color="tab:red", mec="k", mew=0.6, ls="none", zorder=4)
+MAX_MARK = dict(marker="^", ms=9, color="tab:red", mec="k", mew=0.6, ls="none", zorder=4)
+TOL_LS = "-."   # the tolerance line, min x ASLM_UNIFORMITY_MAX (the min / max levels are not drawn: too many lines)
+
+
+def aslm_levels(ax, fmin, fmax, color):
+    """The tolerance line, min x ASLM_UNIFORMITY_MAX (dash-dot). fmax: unused, kept for the callers."""
+    ax.axhline(ASLM_UNIFORMITY_MAX * fmin, color=color, ls=TOL_LS, lw=1.3)
+
+
+def aslm_key(min_label="min FWHM", max_label="max FWHM", color="0.3"):
+    """Legend handles and labels that explain the min / max markers and the tolerance line."""
+    from matplotlib.lines import Line2D
+    tol = (ASLM_UNIFORMITY_MAX - 1) * 100
+    h = [Line2D([], [], **MIN_MARK), Line2D([], [], **MAX_MARK), Line2D([], [], color=color, ls=TOL_LS, lw=1.3)]
+    return h, [min_label, max_label, f"tolerance: min + {tol:.0f} %"]
 
 
 def _gauss(y, A, y0, s, c):
@@ -424,6 +445,7 @@ class BeamProfileWindow(QtWidgets.QMainWindow):
     def __init__(self, pixel_pitch_um=4.25, mag=5.0, start_dir="", laser="", enters_from="right", mode="ASLM"):
         super().__init__()
         self.setWindowTitle("Beam profile analysis")
+        self.setStyleSheet("* { font-size: 12pt }")   # mesoSPIM app font size, not the Qt default (7.8 pt)
         self.setAcceptDrops(True)
         self.start_dir = start_dir
         self.img = self.raw_max = self.file_px = None
@@ -614,7 +636,8 @@ class BeamProfileWindow(QtWidgets.QMainWindow):
             self.fig.tight_layout()
             self.canvas.draw()
             return
-        ax[1].plot(res["x_um"], res["fwhm_um"], ".", ms=3, label="FWHM across the beam")
+        ax[1].plot(res["x_um"], res["fwhm_um"], "o", ms=5, color="C0", mec="0.15", mew=0.6, alpha=0.9, zorder=3,
+                   label="FWHM across the beam")
         xx = np.linspace(0, W, 1000)
         ax[1].plot(xx * px, _observed_fwhm(xx, *res["fit_params_px"]) * px, "-",
                    label=f"fit: NA {res['na_eff']:.3f}, waist FWHM {res['waist_fwhm_um']:.2f} um, "
@@ -645,27 +668,31 @@ class BeamProfileWindow(QtWidgets.QMainWindow):
 
     @staticmethod
     def _plot_aslm(ax, res):
-        """As the lowest panels of the ETL adjustment report: bins as faint dots, the 5-bin running median as a
-        line; min and max marked (shape and line style, not colour alone)."""
-        ax.plot(res["x_um"], res["fwhm_um"], "o", ms=2, mew=0, alpha=0.35, color="C0", label="FWHM, per bin")
+        """As the lowest panels of the ETL adjustment report: bins as dots, the 5-bin running median as a line;
+        min and max marked (red triangles), and the tolerance, min + 30 % (dash-dot)."""
+        ax.plot(res["x_um"], res["fwhm_um"], "o", ms=5, color="C0", mec="0.15", mew=0.6, alpha=0.9, zorder=3,
+                label="FWHM, per bin")
         ax.plot(res["x_um"], res["fwhm_smooth_um"], "-", lw=2, color="C0", label="5-bin running median")
         if len(res["outlier_x_um"]):
             ax.plot(res["outlier_x_um"], res["outlier_fwhm_um"], "x", color="gray", ms=5,
                     label=f"outlier bins, excluded ({len(res['outlier_x_um'])})")
-        ax.axhline(res["min_fwhm_um"], color="tab:red", ls="--", lw=1)
-        ax.axhline(res["max_fwhm_um"], color="tab:red", ls=":", lw=1)
-        ax.plot(res["min_x_um"], res["min_fwhm_um"], "v", color="tab:red", ms=7, ls="--", lw=1,
-                label=f"min {res['min_fwhm_um']:.2f} um")
-        ax.plot(res["max_x_um"], res["max_fwhm_um"], "^", color="tab:red", ms=7, ls=":", lw=1,
-                label=f"max {res['max_fwhm_um']:.2f} um")
-        ax.plot([], [], " ", label=f"difference {res['diff_pct']:.1f} %  (max / min - 1)")
+        aslm_levels(ax, res["min_fwhm_um"], res["max_fwhm_um"], "C0")
+        ax.plot(res["min_x_um"], res["min_fwhm_um"], **MIN_MARK)
+        ax.plot(res["max_x_um"], res["max_fwhm_um"], **MAX_MARK)
+        tol = (ASLM_UNIFORMITY_MAX - 1) * 100
+        h, l = ax.get_legend_handles_labels()
+        kh, kl = aslm_key(f"min FWHM {res['min_fwhm_um']:.2f} um", f"max FWHM {res['max_fwhm_um']:.2f} um", "C0")
+        h.append(ax.plot([], [], " ")[0])
+        l.append(f"difference {res['diff_pct']:.1f} % (max / min - 1): "
+                 f"{'PASS' if res['diff_pct'] <= tol + 1e-9 else 'FAIL'}, <= {tol:.0f} %")
         ax.set_title(f"Beam FWHM along its axis (ASLM): min {res['min_fwhm_um']:.2f} um, "
                      f"max {res['max_fwhm_um']:.2f} um, difference {res['diff_pct']:.1f} %",
                      fontsize=10, fontweight="bold")
         ax.set_ylabel("FWHM (um)")
         ax.set_xlabel("x along the beam (um)")
-        ax.set_ylim(0, 1.6 * max(np.max(res["fwhm_um"]), res["max_fwhm_um"]))   # room for the legend
-        ax.legend(fontsize=8, loc="upper center", ncol=2, frameon=False)
+        top = max(np.max(res["fwhm_um"]), ASLM_UNIFORMITY_MAX * res["min_fwhm_um"])
+        ax.set_ylim(0, 1.75 * top)   # room for the legend
+        ax.legend(h + kh, l + kl, fontsize=8, loc="upper center", ncol=3, frameon=False)
 
     def save_png(self):
         if self.img is None:

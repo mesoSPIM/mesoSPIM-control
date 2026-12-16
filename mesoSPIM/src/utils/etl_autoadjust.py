@@ -42,7 +42,7 @@ import numpy as np
 from scipy.optimize import linprog
 from scipy.ndimage import median_filter, uniform_filter1d
 
-from .beam_profile_gui_qt import analyse_beam, saturation
+from .beam_profile_gui_qt import analyse_beam, saturation, ASLM_UNIFORMITY_MAX
 from .channel_settings import read_channel_settings, write_channel_settings
 
 logger = logging.getLogger(__name__)
@@ -69,7 +69,7 @@ TRACK_MAX_STEPS = 8          # Newton steps (3 images each) to get there; it tak
 SETTLE_WINDOW_S = 40.0       # settled: the ideal offset, followed over this time (and >= 3 steps), ...
 SETTLE_DRIFT_PER_MIN = 0.75  # ... moves the waist by less than this x the tolerance above per minute (8 um/min at 5x)
 SETTLE_MAX_S = 120.0         # stop following a drifting ETL after this time per arm and channel (warning in the report)
-UNIFORMITY_MAX = 1.3         # max / min FWHM along the beam: 30 % widening accepted (1.1 was not reachable at 5x on the benchtop)
+UNIFORMITY_MAX = ASLM_UNIFORMITY_MAX   # max / min FWHM along the beam: 1.3, 30 % widening (Beam Profile tool, ASLM)
 COVERAGE_MIN = 0.8           # the beam must be measured over this fraction of the field of view
 CENTER_TOL = 0.05            # waist centring tolerance, fraction of the field of view
 FOCUS_CONTRAST = 0.8         # best focus FWHM must be below this x the widest valid one, else "no focus found"
@@ -78,6 +78,9 @@ INTENSITY = 20               # laser intensity, %; halved on saturation
 N_FRAMES = 3                 # snaps per setting, median
 SATURATED_MIN_PX = 30        # the beam is saturated when at least this many pixels of the median image are at full scale
 ARMS = ('Left', 'Right')
+CHANNEL_S_GUESS = 90.0       # time per arm and channel for the progress estimate, until the first one is measured
+# progress within a channel when its phase starts (fraction of the channel): beam check, offset, focus, sweep solve
+PHASE_START = dict(beam=0.0, offset=0.05, focus=0.2, sweep=0.4)
 
 
 class AutoadjustError(RuntimeError):
@@ -129,6 +132,12 @@ def measure(img, px_um):
     fw = median_filter(res['fwhm_um'], size=5, mode='nearest')
     res['fwhm_smooth_um'] = fw
     res['max_fwhm_um'] = float(fw.max())
+    # the beam itself, for the report: rows around its axis, +/- 4 x the widest FWHM (at least 8 px)
+    yc = np.polyval(res['axis_px'], W / 2)
+    h = int(max(8, 4 * fw.max() / px_um))
+    lo, hi = int(max(0, yc - h)), int(min(crop.shape[0], yc + h + 1))
+    res['beam_img'] = crop[lo:hi].astype(np.float32)
+    res['beam_y_um'] = ((lo - yc) * px_um, (hi - yc) * px_um)   # rows relative to the beam axis
     res['uniformity'] = float(fw.max() / fw.min())
     p = np.polyfit(res['x_um'], res['fwhm_um'] ** 2, 2)   # FWHM^2 along the beam: parabola (Gaussian beam)
     res['curv'] = float(p[0])                                # 0 for a uniform needle
@@ -214,9 +223,12 @@ def minimax_line(xi, err):
 
 
 class Calibrator:
-    def __init__(self, rig, progress=None, abort=None):
+    def __init__(self, rig, progress=None, abort=None, status=None):
         self.rig = rig
         self.progress = progress or (lambda text: None)
+        self.status = status or (lambda fraction, seconds_left: None)   # progress bar and time estimate
+        self.n_channels, self.i_channel, self.phase = 1, 0, 0.0
+        self.channel_t0, self.channel_s = time.time(), []   # start of the current channel, durations of the done ones
         self.abort = abort or threading.Event()
         self.intensity = INTENSITY
         self.channels = []   # results so far, also kept when a later channel fails
@@ -226,6 +238,23 @@ class Calibrator:
     def say(self, text):
         logger.info(f'ETL autoadjust: {text}')
         self.progress(text)
+        self.report_status()
+
+    def start_phase(self, name):
+        self.phase = max(self.phase, PHASE_START[name])   # never backwards (focus before offset: no beam at first)
+        self.report_status()
+
+    def report_status(self):
+        """Fraction done and seconds left, to status(). A channel (arm, laser, zoom) is expected to take as long as
+        the mean of the ones done (CHANNEL_S_GUESS before): within it, the time spent so far, but at least the start
+        of its phase, and at most 97 % until it is done (the sweep solve follows the ETL until it holds still)."""
+        per = float(np.mean(self.channel_s)) if self.channel_s else CHANNEL_S_GUESS
+        spent = time.time() - self.channel_t0
+        within = min(max(self.phase, spent / per), 0.97) if self.i_channel < self.n_channels else 0.0
+        left = (self.n_channels - self.i_channel - within) * per if self.i_channel < self.n_channels else 0.0
+        # never backwards: the time per channel is re-estimated when one is done
+        self.fraction = max(getattr(self, 'fraction', 0.0), min((self.i_channel + within) / self.n_channels, 1.0))
+        self.status(self.fraction, max(left, 0.0))
 
     def check_abort(self):
         if self.abort.is_set():
@@ -297,6 +326,7 @@ class Calibrator:
         defocus blur adds in quadrature), so: the start F and +/- F_STEP_UM, then the vertex of the parabola
         through the lowest point and its neighbours, measured, until it is within F_TOL_UM of a measured F.
         Last, points where FWHM^2 has doubled and a weighted least-squares parabola. 6-8 images."""
+        self.start_phase('focus')
         lo, hi = self.rig.f_limits()
         f_lo, f_hi = max(lo, f_start - F_RANGE_UM), min(hi, f_start + F_RANGE_UM)
         seen = {}   # F -> min FWHM^2 (inf: no beam); every F is measured once
@@ -534,6 +564,8 @@ class Calibrator:
         rig.set_filter(job['filter'])
         rig.set_intensity(self.intensity)
         channels = self.channels
+        self.n_channels = max(len(job['zooms']) * len(arms) * len(job['lasers']), 1)
+        self.i_channel, self.phase, self.channel_t0, self.fraction = 0, 0.0, time.time(), 0.0
         for zoom in job['zooms']:
             self.check_abort()
             self.say(f'zoom -> {zoom}')
@@ -545,6 +577,7 @@ class Calibrator:
                 rig.set_shutter(arm)
                 for laser in job['lasers']:
                     label = f'{zoom} / {laser} / {arm}'
+                    self.start_phase('beam')
                     rig.set_laser(laser)
                     stored = read_channel_settings(job['file'], laser, zoom) if os.path.isfile(job['file']) else None
                     key = 'etl_l_offset' if arm == 'Left' else 'etl_r_offset'
@@ -556,6 +589,7 @@ class Calibrator:
                     # FWHM^2 everywhere), and focusing on the centred, narrow waist is more precise
                     lo, hi = rig.f_limits()
                     f_start = self.check_beam(label, px_um, float(np.clip(f_start, lo, hi)))   # Y unloaded, galvo parked, filter set, laser on
+                    self.start_phase('offset')
                     if self.focus_enabled:
                         try:
                             off, off_curve, r0 = self.offset(arm, px_um, label, off_start)
@@ -573,6 +607,7 @@ class Calibrator:
                     um_per_v = np.polyfit(pts[:, 0], pts[:, 1], 1)[0]
                     off_static = off
                     r0 = self.measure_at(lambda v: rig.set_etl(arm, offset=v, amplitude=0.0), off, px_um) or r0   # focused
+                    self.start_phase('sweep')
                     off, amp, r, info = self.refine(arm, off, px_um, label, um_per_v, r0)
                     track = info['track']
                     ch = dict(zoom=zoom, laser=laser, arm=arm, f_um=f, focus_optimized=self.focus_enabled,
@@ -587,8 +622,11 @@ class Calibrator:
                               profile_x_um=r['x_um'], profile_fwhm_um=r['fwhm_um'],
                               profile_smooth_um=r['fwhm_smooth_um'], uniformity=r['uniformity'],
                               mean_fwhm_um=float(np.mean(r['fwhm_um'])), fov_um=r['fov_um'],
+                              beam_img=r.get('beam_img'), beam_y_um=r.get('beam_y_um'),
                               seconds=time.time() - t0)
                     channels.append(ch)
+                    self.channel_s.append(time.time() - self.channel_t0)   # incl. the Y move / zoom change before it
+                    self.i_channel, self.phase, self.channel_t0 = self.i_channel + 1, 0.0, time.time()
                     self.say(f'{label}: F {f:.0f} um, offset {off:.3f} V, amplitude {amp:.3f} V, '
                              f'max/min FWHM {r["uniformity"]:.2f}')
                     if r['uniformity'] > UNIFORMITY_MAX:   # recorded; the other arms/lasers/zooms still run
@@ -683,7 +721,7 @@ def apply_results(rig, job):
     return result
 
 
-def run_with_restore(rig, job, progress=None, abort=None):
+def run_with_restore(rig, job, progress=None, abort=None, status=None):
     """Run the calibration, write the file on success, and restore the microscope state - except F, arm, zoom
     and laser after a successful run: the microscope is then left in focus on the last adjusted channel, Left arm
     selected (final_channel()), not at the F from before the run, which is out of focus - and except when no beam
@@ -692,7 +730,7 @@ def run_with_restore(rig, job, progress=None, abort=None):
     (or an abort). Returns dict(ok, message, channels, warnings, job, no_beam)."""
     if job.get('apply'):
         return apply_results(rig, job)
-    cal = Calibrator(rig, progress, abort)
+    cal = Calibrator(rig, progress, abort, status)   # status(fraction done, seconds left): the progress bar
     rig.focus_enabled = bool(job.get('focus', True))   # False: restore() does not move F either
     saved = job.get('saved') or rig.snapshot()   # a repeat after "no beam" restores the state from before the first run
     job['saved'] = saved
