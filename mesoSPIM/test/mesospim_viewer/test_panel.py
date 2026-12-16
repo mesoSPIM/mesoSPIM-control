@@ -833,6 +833,26 @@ def test_the_field_of_view_follows_the_stage_on_the_map(pages, viewers, stacks):
     assert not errors, errors
 
 
+def test_a_table_of_one_tile_is_drawn_with_the_camera_standing_still(pages, viewers, stacks):
+    """One tile, the stage on it and not moving: the map was built before it was on the
+    page, never given its extent, and stayed empty until the stage moved (2026-12-16)."""
+    view = viewers(ui="simple")
+    view.add(stacks[0], layer="shown")
+    library = Library(view)
+    library.plan((("Tile 1", (10150.4, 13145.6, 51636.8, 54299.2, 100.0, 1200.0)),), ["Tile 1"], ["488"])
+    view.stage({"x": [10150.4, 13145.6], "y": [51636.8, 54299.2]})
+    page, errors = _opened(pages, view, layers=2)
+    seen = until(lambda: page.evaluate(TABLE_MAP), lambda seen: seen and seen["fov"] is not None)
+    x, y, wide, high = seen["viewBox"]
+    assert x < 10150.4 and x + wide > 13145.6 and y < 51636.8 and y + high > 54299.2, "the tile is in view"
+    assert seen["cells"] == [["Tile 1", True]] and seen["fovLabel"] == "FOV"
+    labels = page.evaluate("""() => ['.selected-label', '.fov-label'].map(
+      (kind) => document.querySelector('.acquisition.table ' + kind).getBoundingClientRect().toJSON())""")
+    selected, fov = labels
+    assert selected["bottom"] <= fov["top"], "the two words do not cover each other"
+    assert not errors, errors
+
+
 def test_a_click_on_the_tables_map_moves_only_the_view(pages, viewers, stacks):
     """The table has nothing to show: a click on one of its tiles takes the view there,
     and Python is asked for nothing (the stage is never moved from the viewer)."""

@@ -56,11 +56,13 @@ export function stateWords(position, channels) {
   return [state, position.selected === true ? "selected" : ""].filter(Boolean).join(" · ");
 }
 
-/** A word written across a box of the map, sized to the box: "FOV", "selected". */
-function mark(text, className, box, share) {
-  const size = Math.max(Math.min(box.width * share, box.height * 0.3), 1e-6);
+/** A word written across a box of the map, sized to the box: "FOV", "selected". `down` is
+ * how far down the box it sits (0.5 in the middle). "FOV" sits in the middle and
+ * "selected" near the top, so that both stay readable when the camera is on a selected tile. */
+function mark(text, className, box, share, down = 0.5) {
+  const size = Math.max(Math.min(box.width * share, box.height * 0.22), 1e-6);
   const label = svg("text", {
-    class: className, x: box.x + box.width / 2, y: box.y + box.height / 2, "font-size": size,
+    class: className, x: box.x + box.width / 2, y: box.y + box.height * down, "font-size": size,
     "text-anchor": "middle", "dominant-baseline": "central",
   });
   label.textContent = text;
@@ -81,7 +83,10 @@ export function tileMapper(viewer) {
 
   /** The camera's box on the map that is on the page, and the map's extent taking it in. */
   const drawFov = () => {
-    if (current === null || !current.root.isConnected) return;
+    // Also for a map not yet on the page: build() calls this before the panel puts the
+    // map there, and the map's extent is set here. Skipped then, a map stayed without
+    // one (and drew nothing) until the stage moved.
+    if (current === null) return;
     const { drawing, tiles, fovBox, fovLabel } = current;
     const shown = isPlace(fov);
     const x = shown ? [Math.min(tiles.x[0], fov.x[0]), Math.max(tiles.x[1], fov.x[1])] : tiles.x;
@@ -232,7 +237,7 @@ export function tileMapper(viewer) {
       for (const position of placed.filter((one) => one.selected === true)) {
         const box = drawnAt.get(position.name);
         drawing.appendChild(svg("rect", { class: "selected-outline", ...box }));
-        drawing.appendChild(mark("selected", "selected-label", box, 0.16));
+        drawing.appendChild(mark("selected", "selected-label", box, 0.16, 0.2));
       }
       const fovBox = svg("rect", { class: "fov", visibility: "hidden" });
       const fovLabel = svg("text", {
