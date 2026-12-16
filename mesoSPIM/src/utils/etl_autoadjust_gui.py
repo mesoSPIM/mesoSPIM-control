@@ -70,6 +70,11 @@ class SetupDialog(QtWidgets.QDialog):
         self.focus.setToolTip('Off: F is not moved, not optimized and not saved; focus on the beam by hand before '
                               'the start. For setups without a motorized detection focus.')
         lay.addWidget(self.focus)
+        self.save_focus = QtWidgets.QCheckBox('Save the focus images (diagnosis: full 16-bit frames, ~30 MB each, 6-10 per channel)')
+        self.save_focus.setToolTip('Every image of the focus search as 16-bit TIFF, with focus.csv (F, min FWHM), '
+                                   'in the log folder: log/etl_autoadjust_<date-time>')
+        lay.addWidget(self.save_focus)
+        self.focus.toggled.connect(self.save_focus.setEnabled)
         buttons = QtWidgets.QDialogButtonBox()
         buttons.addButton('Start ETL adjustment', QtWidgets.QDialogButtonBox.AcceptRole)
         buttons.addButton('No, skip' if at_startup else 'Cancel', QtWidgets.QDialogButtonBox.RejectRole)
@@ -90,6 +95,9 @@ class SetupDialog(QtWidgets.QDialog):
                     zooms=[cb.text() for cb in self.zooms if cb.isChecked()],
                     filter=self.filter.currentText(), arms=[cb.text() for cb in self.arms if cb.isChecked()],
                     focus=self.focus.isChecked(),
+                    focus_images_dir=os.path.join(self.package_directory, 'log',
+                                                  f'etl_autoadjust_{datetime.datetime.now():%Y%m%d-%H%M%S}')
+                    if self.focus.isChecked() and self.save_focus.isChecked() else None,
                     file=os.path.join(self.package_directory, self.state['ETL_cfg_file']))
 
 
@@ -191,11 +199,12 @@ def caption_blocks(result, arms_run):
     tol = (ea.UNIFORMITY_MAX - 1) * 100
     return [
         ("Best focus (ETL amplitude 0).",
-         "Focus metric: the smallest beam FWHM along the beam (Gaussian fits across the beam in 32 column bins, "
-         "mean of the 3 narrowest neighbouring bins), with the ETL ramp off (static beam). Defocus blur adds in "
-         "quadrature, so FWHM^2 is a parabola in F: steps to the vertex of the parabola through the lowest point and "
-         "its neighbours, then a weighted least-squares parabola through all points up to where FWHM^2 has doubled "
-         "(6-8 images). Its vertex is the best F; F - best F = 0 is the focus found. "
+         "Focus metric: image sharpness, the normalized Shannon entropy of the 2D DCT of the beam rows (+/- 128 "
+         "px around the beam, the full image width), as the Optimizer's autofocus (Royer et al. 2016); higher is "
+         "sharper, independent of the laser power. Small bright spots (particles in the beam) are clipped first. "
+         "ETL ramp off (static beam). Search: coarse steps (250 um at 2x, x 2 / zoom), then the vertex of a "
+         "Gaussian through the sharpest point and its neighbours, then a least-squares Gaussian through the points "
+         "above half the peak (7-10 images). Plotted: the metric / its peak; F - best F = 0 is the focus found. "
          + (f"F stored: {arms_run[0]} arm." if job.get('focus', True)
             else "F: not optimized, not moved, not saved (switched off).")),
         ("ETL offset: waist to the image middle.",
@@ -234,7 +243,9 @@ def caption_blocks(result, arms_run):
          "(+/- 4 x the largest FWHM), one band per channel: the last image of the sweep solve, at the final settings."),
         ("Settings.",
          f"Arms adjusted: {', '.join(arms_run)} (an arm left out keeps its stored ETL values). "
-         f"Filter: {job['filter']}. Table: Mean FWHM, of the per-bin FWHM along the beam; "
+         f"Filter: {job['filter']}. "
+         + (f"Focus images: {job['focus_images_dir']} (focus.csv: F, min FWHM). " if job.get('focus_images_dir') else '')
+         + "Table: Mean FWHM, of the per-bin FWHM along the beam; "
          "max/min, of the running median; Laser %, the laser intensity used (lowered automatically when an image "
          "saturated)."),
     ]
@@ -434,7 +445,7 @@ def report_figure(result):
                                 label=None if ara.patches else 'grey: sheet < 10 % thicker than at the waist')
             plot_beam_profile(a0, c, name, col)
         ao.axhline(0, color='0.4', lw=0.8)
-        a1.set(title='Best focus (ETL amplitude 0)', xlabel='F - best F (um)', ylabel='min FWHM (um)')
+        a1.set(title='Best focus (ETL amplitude 0)', xlabel='F - best F (um)', ylabel='sharpness / peak (DCT Shannon)')
         ao.set(title='ETL offset: waist to the image middle', xlabel='ETL offset (V)',
                ylabel='waist - middle (mm)')
         a2.set(title='Sweep solve: largest FWHM at each step', xlabel='time (s)', ylabel='largest FWHM (um)')

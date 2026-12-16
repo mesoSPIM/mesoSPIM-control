@@ -3,8 +3,8 @@
 For each zoom, arm (Left, Right) and laser the routine
 1. with the ETL amplitude at 0, finds the ETL offset that puts the beam waist in the middle of the image
    (the waist position is linear in the offset: a line fit, 2-4 images),
-2. focuses the detection (F) on the beam: smallest beam FWHM within +/- F_RANGE_UM (FWHM^2 is a parabola
-   in F: parabola vertex steps, 6-8 images),
+2. focuses the detection (F) on the beam: the sharpest image within +/- F_RANGE_UM, by the DCT Shannon entropy
+   (focus_metric(), as the Optimizer's autofocus; 7-10 images),
 3. with the ETL sweep running, solves offset and amplitude from the waist TRACKING ERROR: three images, at the
    offset and at +/- a known step dV. For a Gaussian beam FWHM^2 = w0^2 + s^2 e^2 (e: distance of the waist from
    the exposed line), so the differences of FWHM^2 between the three images give e along the whole image, with
@@ -43,18 +43,21 @@ from scipy.optimize import linprog
 from scipy.ndimage import median_filter, uniform_filter1d
 
 from .beam_profile_gui_qt import analyse_beam, saturation, ASLM_UNIFORMITY_MAX
+from .optimization import shannon_dct
 from .channel_settings import read_channel_settings, write_channel_settings
 
 logger = logging.getLogger(__name__)
 
 # Calibration knobs. Change here if a rig needs other values.
 F_RANGE_UM = 2000.0          # F search range around the start position, +/-
-F_STEP_UM = 250.0            # first points at the start F +/- this; the beam is searched outwards in these steps
-F_TOL_UM = 10.0              # parabola steps stop when the vertex is this close to a measured F
+F_STEP_UM = 250.0            # coarse focus step at 2x zoom (x 2 / magnification at other zooms, F_STEP_LIMITS_UM)
+F_STEP_LIMITS_UM = (50.0, 250.0)
+F_TOL_UM = 10.0              # peak steps stop when the vertex is this close to a measured F
 F_MAX_STEPS = 4
-F_FIT_MIN_UM = 20.0          # d: where FWHM^2 has doubled, at least this far from the vertex
+FOCUS_ROI_HALF_PX = 128      # focus metric: rows of the beam +/- this, the full image width
+FOCUS_DESPIKE_PX = 31        # focus metric on the running median along the beam: spots shorter than ~half this drop out
+FOCUS_GAIN_MIN = 1.5         # the metric at the best F must be this x its lowest value seen, else "no focus found"
 CHECK_F_UM = (500.0, 1000.0)   # beam check: also look at the start F +/- these before handing back to the GUI
-F_FIT_PAIRS = (1.0,)         # last points: vertex +/- these x d, least-squares parabola. More pairs: less noise
 OFFSET_RANGE_V = (1.0, 4.0)  # allowed ETL offsets (amplitude 0)
 OFFSET_PROBE_V = 0.25        # second offset, from the start one: the waist must move well beyond the noise
 OFFSET_TOL = 0.005           # waist this close to the middle (fraction of the field): done
@@ -72,9 +75,10 @@ SETTLE_MAX_S = 120.0         # stop following a drifting ETL after this time per
 UNIFORMITY_MAX = ASLM_UNIFORMITY_MAX   # max / min FWHM along the beam: 1.3, 30 % widening (Beam Profile tool, ASLM)
 COVERAGE_MIN = 0.8           # the beam must be measured over this fraction of the field of view
 CENTER_TOL = 0.05            # waist centring tolerance, fraction of the field of view
-FOCUS_CONTRAST = 0.8         # best focus FWHM must be below this x the widest valid one, else "no focus found"
 LR_F_WARN_UM = 20.0          # Left/Right focus difference above this: warning in the report
 INTENSITY = 20               # laser intensity, %; halved on saturation
+INTENSITY_MAX = 100          # beam search: no beam at INTENSITY -> this (clear media, e.g. water, scatter little)
+SEARCH_OFFSETS_V = (1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0)   # beam search, last: ETL offsets (amplitude 0) at each F
 N_FRAMES = 3                 # snaps per setting, median
 SATURATED_MIN_PX = 30        # the beam is saturated when at least this many pixels of the median image are at full scale
 ARMS = ('Left', 'Right')
@@ -157,6 +161,27 @@ def measure(img, px_um):
     return res
 
 
+def focus_metric(img, row=None):
+    """Image sharpness for the detection focus: the normalized Shannon entropy of the 2D DCT (Royer et al. 2016,
+    as the Optimizer's autofocus, utils/optimization.shannon_dct) of the beam rows, row +/- FOCUS_ROI_HALF_PX over
+    the full width (row: the beam axis; None: the brightest row of the middle columns). Higher is sharper,
+    independent of the laser power. Computed on the running median along the beam (FOCUS_DESPIKE_PX): the beam
+    changes slowly along its axis, so its cross-section, which the focus sharpens, is kept, while small bright
+    spots (particles stuck in the beam, which the median of the snaps keeps) drop out - DCT entropy rates any sharp
+    structure as focus, and one such spot on the beam doubled it in a defocused image. Returns (metric, row).
+
+    Not the beam FWHM: at low zoom the static beam is about as short as the 32 column bins of measure(), so its
+    minimum FWHM is mostly the beam's own divergence and changes little with the focus (2x benchtop, 2026-12-16)."""
+    a = np.asarray(img, dtype=float)
+    H, W = a.shape
+    if row is None:
+        prof = np.median(a[:, max(0, W // 2 - 64):W // 2 + 64], axis=1)
+        row = int(np.argmax(uniform_filter1d(prof, 9)))
+    roi = a[max(0, row - FOCUS_ROI_HALF_PX):min(H, row + FOCUS_ROI_HALF_PX)]
+    roi = median_filter(roi - np.median(roi), size=(1, FOCUS_DESPIKE_PX), mode='mirror')   # along the beam; mirror: an edge spot is not repeated
+    return float(shannon_dct(roi)), row
+
+
 def _vertex(pts, w=None):
     """(x, y, coefficients) at the vertex of the least-squares parabola through pts [(x, y)], or None if not convex."""
     x, y = np.array(pts, dtype=float).T
@@ -234,6 +259,7 @@ class Calibrator:
         self.channels = []   # results so far, also kept when a later channel fails
         self.failures = []   # non-uniform channels: the run goes on, then fails at the end
         self.focus_enabled = True   # job['focus']: False = F is neither optimized nor moved
+        self.focus_dir = None       # job['focus_images_dir']: every focus image is saved there (diagnosis)
 
     def say(self, text):
         logger.info(f'ETL autoadjust: {text}')
@@ -278,126 +304,202 @@ class Calibrator:
             self.say(f'saturated, laser intensity -> {self.intensity} %')
             self.rig.set_intensity(self.intensity)
 
+    def save_focus_image(self, label, f, img, r, metric=np.nan):
+        """Diagnosis (job['focus_images_dir']): the image as 16-bit TIFF, <zoom>_<laser>_<arm>_F<F>um.tif, and a
+        row in focus.csv (img None: the row of the best F). A failure is logged and does not stop the run."""
+        if not self.focus_dir:
+            return
+        try:
+            import tifffile
+            os.makedirs(self.focus_dir, exist_ok=True)
+            name = re.sub(r'[^0-9A-Za-z.]+', '_', label).strip('_') + f'_F{f:.1f}um.tif'
+            csv = os.path.join(self.focus_dir, 'focus.csv')
+            new = not os.path.isfile(csv)
+            with open(csv, 'a') as out:
+                if new:
+                    out.write('channel;F_um;focus_metric;min_fwhm_um;min_x_um;max_fwhm_um;laser_intensity_pct;file\n')
+                if img is None:
+                    out.write(f'{label};{f:.1f};best F;;;;;;\n')
+                    return
+                tifffile.imwrite(os.path.join(self.focus_dir, name),
+                                 np.clip(np.rint(img), 0, 65535).astype(np.uint16))
+                stats = (f"{r['min_fwhm_um']:.2f};{r['min_x_um']:.0f};{r['max_fwhm_um']:.2f}" if r is not None
+                         else 'no beam;;')
+                out.write(f'{label};{f:.1f};{metric:.6f};{stats};{self.intensity};{name}\n')
+        except Exception as e:
+            logger.warning(f'ETL autoadjust: saving the focus image failed: {e}')
+
     def measure_at(self, setter, value, px_um):
         setter(value)
         return measure(self.image(), px_um)
 
-    def check_beam(self, label, px_um, f_start):
-        """Before optimizing: the beam must be visible in the image, at the current F (where the operator may have
-        focused it), the start F or CHECK_F_UM around it. Returns the F where it is seen. If not, NoBeam: the run
-        hands control back to the GUI with the microscope as it is, so the operator can fix it and repeat."""
-        if not self.focus_enabled:   # F is not touched (no motorized focus): the beam must be visible as it is
-            self.say(f'{label}: looking for the beam (F is not moved)')
-            if measure(self.image(), px_um) is not None:
-                self.say(f'{label}: beam visible')
-                return self.rig.f()
-            raise NoBeam(f'{label}: no laser beam visible in the camera image. The focus (F) is not adjusted in '
-                         'this run.\n\n'
-                         'Control is back in the main window: Y unloaded, galvo parked, laser and filter set. '
-                         'Please check:\n\n'
-                         '  - Is the laser turned on?\n'
-                         '  - Are the laser shutters open?\n'
-                         '  - Is the immersion chamber in the correct position (the light sheet should be in its centre)?\n'
-                         '  - Is the detection focused on the beam? Use Live and focus by hand.\n\n'
-                         'When the beam is visible, press Repeat ETL optimization.')
-        lo, hi = self.rig.f_limits()
-        f_start = float(np.clip(f_start, lo, hi))
-        fs = [self.rig.f(), f_start] + [f_start + s * d for d in CHECK_F_UM for s in (-1, 1)]
-        fs = [f for f in dict.fromkeys(round(f, 1) for f in fs) if lo <= f <= hi]
-        for f in fs:
-            self.say(f'{label}: looking for the beam at F = {f:.0f} um')
-            if self.measure_at(self.rig.move_f, f, px_um) is not None:
-                self.say(f'{label}: beam visible')
-                return f
-        self.rig.move_f(f_start)
-        raise NoBeam(f'{label}: no laser beam visible in the camera image '
-                     f'(looked at F = {", ".join(f"{f:.0f}" for f in sorted(fs))} um).\n\n'
+    def check_beam(self, arm, label, px_um, f_start, off_start):
+        """Before optimizing: the beam must be visible in the image. Looks at the current F (where the operator may
+        have focused it), the start F and CHECK_F_UM around it, at the start ETL offset (amplitude 0); then with
+        the laser at INTENSITY_MAX; then, still at INTENSITY_MAX, at the ETL offsets SEARCH_OFFSETS_V at each of
+        these F (in clear media such as water the beam is faint, and a waist far outside the image spreads it out).
+        F is not moved when focus optimization is off. Returns (F, ETL offset) where the beam is seen; the laser
+        intensity stays where it was found (halved again by image() if it saturates). If not seen anywhere, NoBeam:
+        the run hands control back to the GUI with the microscope as it is, so the operator can fix it and repeat."""
+        rig = self.rig
+        if self.focus_enabled:
+            lo, hi = rig.f_limits()
+            f_start = float(np.clip(f_start, lo, hi))
+            fs = [rig.f(), f_start] + [f_start + s * d for d in CHECK_F_UM for s in (-1, 1)]
+            fs = [f for f in dict.fromkeys(round(f, 1) for f in fs) if lo <= f <= hi]
+        else:   # F is not touched (no motorized focus)
+            fs = [rig.f()]
+        set_off = lambda v: rig.set_etl(arm, offset=v, amplitude=0.0)
+
+        def seen(f, off, what):
+            self.check_abort()
+            if self.focus_enabled and abs(rig.f() - f) > 0.05:
+                rig.move_f(f)
+            set_off(off)
+            self.say(f'{label}: looking for the beam ({what}F = {f:.0f} um, ETL offset {off:.2f} V, '
+                     f'laser {self.intensity} %)')
+            return measure(self.image(), px_um) is not None
+
+        def found(f, off):
+            self.say(f'{label}: beam visible (F = {f:.0f} um, ETL offset {off:.2f} V, laser {self.intensity} %)')
+            return f, off
+
+        for f in fs:                               # 1. as set up
+            if seen(f, off_start, ''):
+                return found(f, off_start)
+        if self.intensity < INTENSITY_MAX:         # 2. a faint beam: the laser at full power
+            self.intensity = INTENSITY_MAX
+            rig.set_intensity(self.intensity)
+            self.say(f'{label}: no beam seen: laser intensity -> {self.intensity} %')
+            for f in fs:
+                if seen(f, off_start, ''):
+                    return found(f, off_start)
+        offs = [v for v in SEARCH_OFFSETS_V if abs(v - off_start) > 1e-3]
+        self.say(f'{label}: no beam seen: ETL offset scan {offs[0]:.1f}..{offs[-1]:.1f} V')
+        for f in fs:                               # 3. the waist may be far outside the image: ETL offset scan
+            for off in offs:
+                if seen(f, off, 'offset scan, '):
+                    return found(f, off)
+        set_off(off_start)
+        if self.focus_enabled:
+            rig.move_f(f_start)
+        where = (f'F = {", ".join(f"{f:.0f}" for f in sorted(fs))} um' if self.focus_enabled
+                 else 'F not moved: focus optimization is off')
+        raise NoBeam(f'{label}: no laser beam visible in the camera image (looked at {where}; ETL offset '
+                     f'{off_start:.2f} V and {SEARCH_OFFSETS_V[0]:.1f}..{SEARCH_OFFSETS_V[-1]:.1f} V; laser up to '
+                     f'{INTENSITY_MAX} %).\n\n'
                      'Control is back in the main window: Y unloaded, galvo parked, laser and filter set. '
                      'Please check:\n\n'
                      '  - Is the laser turned on?\n'
                      '  - Are the laser shutters open?\n'
                      '  - Is the immersion chamber in the correct position (the light sheet should be in its centre)?\n'
-                     '  - Is the detection focused near the beam? Use Live and the F buttons on the Movement tab.\n\n'
-                     'When the beam is visible, press Repeat ETL optimization.')
+                     + ('  - Is the detection focused near the beam? Use Live and the F buttons on the Movement tab.\n\n'
+                        if self.focus_enabled else
+                        '  - Is the detection focused on the beam? Use Live and focus by hand.\n\n')
+                     + 'When the beam is visible, press Repeat ETL optimization.')
 
     # ---------------------------------------------------------------- steps
     def focus(self, f_start, px_um, label):
-        """Detection focus: the F with the smallest beam FWHM. FWHM^2 is a parabola in F (Gaussian beam; the
-        defocus blur adds in quadrature), so: the start F and +/- F_STEP_UM, then the vertex of the parabola
-        through the lowest point and its neighbours, measured, until it is within F_TOL_UM of a measured F.
-        Last, points where FWHM^2 has doubled and a weighted least-squares parabola. 6-8 images."""
+        """Detection focus: the F with the sharpest beam image, by focus_metric() (DCT Shannon entropy; higher is
+        sharper). Near its peak the metric is close to a Gaussian in F, so the search works on log(metric), a
+        parabola there: the start F and +/- the coarse step (F_STEP_UM at 2x, x 2 / magnification), outwards while
+        the best point is at an end, then the vertex of the parabola through the best point and its neighbours,
+        measured, until it is within F_TOL_UM of a measured F; last, a least-squares parabola through the points
+        above half the peak. Returns (best F, [(F, metric / its peak)])."""
         self.start_phase('focus')
         lo, hi = self.rig.f_limits()
         f_lo, f_hi = max(lo, f_start - F_RANGE_UM), min(hi, f_start + F_RANGE_UM)
-        seen = {}   # F -> min FWHM^2 (inf: no beam); every F is measured once
+        step = float(np.clip(F_STEP_UM * 2.0 / getattr(self, 'mag', 2.0), *F_STEP_LIMITS_UM))
+        seen, beam = {}, {}   # F -> focus metric; F -> beam found by measure()
+        row = None            # the beam rows of the metric: set at the first image with the beam, then the same
 
-        def w(f):
+        def m(f):
+            nonlocal row
             f = round(float(np.clip(f, f_lo, f_hi)), 1)
             if f not in seen:
                 self.say(f'{label}: focus F = {f:.0f} um')
-                r = self.measure_at(self.rig.move_f, f, px_um)
-                seen[f] = np.inf if r is None else r['min_fwhm_um'] ** 2
+                self.rig.move_f(f)
+                img = self.image()
+                r = measure(img, px_um)
+                if row is None and r is not None:
+                    row = focus_metric(img)[1]
+                seen[f], beam[f] = (focus_metric(img, row)[0] if row is not None else 0.0), r is not None
+                self.save_focus_image(label, f, img, r, seen[f])
             return seen[f]
-
-        def finite():
-            return sorted((f, v) for f, v in seen.items() if np.isfinite(v))
 
         def edge_error():
             return AutoadjustError(f'{label}: no focused beam image within F {f_lo:.0f}..{f_hi:.0f} um '
-                                   f'(best at the range edge or no clear minimum).')
+                                   f'(sharpest at the range edge or no clear peak).')
 
-        # 1. the beam: start F, then outwards until it is seen
+        # 1. the beam: start F, then outwards until it is seen (the metric's rows are set on it)
         c = None
-        for k in range(int(F_RANGE_UM // F_STEP_UM) + 1):
-            for f in ((f_start,) if k == 0 else (f_start - k * F_STEP_UM, f_start + k * F_STEP_UM)):
-                if f_lo <= f <= f_hi and np.isfinite(w(f)):
-                    c = f
-                    break
+        for k in range(int(F_RANGE_UM // step) + 1):
+            for f in ((f_start,) if k == 0 else (f_start - k * step, f_start + k * step)):
+                if f_lo <= f <= f_hi:
+                    m(f)
+                    if beam[round(float(f), 1)]:
+                        c = round(float(f), 1)
+                        break
             if c is not None:
                 break
         if c is None:
             raise AutoadjustError(f'{label}: no beam found while focusing (F {f_lo:.0f}..{f_hi:.0f} um). '
-                                  'Is the laser on, the chamber in place and filled with scattering medium?')
-        # 2. parabola steps: vertex of the lowest point and its neighbours (downhill while not bracketed)
-        w(c - F_STEP_UM)
-        w(c + F_STEP_UM)
-        for _ in range(F_MAX_STEPS):
-            pts = finite()
-            if len(pts) < 2:
-                raise edge_error()
-            i = min(range(len(pts)), key=lambda j: pts[j][1])
-            bracketed = 0 < i < len(pts) - 1
-            fit = _vertex(pts[i - 1:i + 2]) if bracketed else None
-            f = fit[0] if fit else pts[i][0] + (F_STEP_UM if i else -F_STEP_UM) * (not bracketed)
-            f = round(float(np.clip(f, f_lo, f_hi)), 1)
-            if bracketed and min(abs(f - x) for x, _ in pts) < F_TOL_UM:
+                                  'Is the laser on, the chamber in place and filled with medium?')
+        seen = {c: seen[c]}   # images before the beam was seen have no metric rows: measured again if needed
+
+        def best():
+            pts = sorted(seen.items())
+            return pts, max(range(len(pts)), key=lambda j: pts[j][1])
+
+        # 2. coarse: the best point needs a measured neighbour on each side (outwards while it is at an end)
+        m(c - step)
+        m(c + step)
+        for _ in range(int(2 * F_RANGE_UM // step)):
+            pts, i = best()
+            if 0 < i < len(pts) - 1:
                 break
-            if f in seen:
+            f = pts[i][0] + (step if i else -step)
+            if not f_lo <= f <= f_hi:
                 raise edge_error()
-            w(f)
-        if fit is None:   # also after F_MAX_STEPS: the last bracketed vertex is refined below
+            m(f)
+        # 3. peak steps: vertex of the parabola in log(metric) through the best point and its neighbours
+        for _ in range(F_MAX_STEPS):
+            pts, i = best()
+            if not 0 < i < len(pts) - 1:   # a later point topped it at an end: on outwards
+                f = round(pts[i][0] + (step if i else -step), 1)
+                if not f_lo <= f <= f_hi or f in seen:
+                    raise edge_error()
+                m(f)
+                continue
+            fit = _vertex([(x, -np.log(max(y, 1e-12))) for x, y in pts[i - 1:i + 2]])
+            if fit is None:
+                break
+            f = round(float(np.clip(fit[0], pts[i - 1][0], pts[i + 1][0])), 1)
+            if min(abs(f - x) for x, _ in pts) < F_TOL_UM:
+                break
+            m(f)
+        pts, i = best()
+        top = pts[i][1]
+        if not 0 < i < len(pts) - 1:
             raise edge_error()
-        f_best, y0, p = fit
-        if y0 <= 0 or y0 > FOCUS_CONTRAST ** 2 * max(v for _, v in pts):
-            for f in (f_best - 4 * F_STEP_UM, f_best + 4 * F_STEP_UM):   # shallow focus (low zoom): look further out
-                w(f)
-            if y0 <= 0 or y0 > FOCUS_CONTRAST ** 2 * max(v for _, v in finite()):
+        if top < FOCUS_GAIN_MIN * min(v for _, v in pts):
+            for f in (pts[0][0] - 2 * step, pts[-1][0] + 2 * step):   # a shallow peak: look further out
+                if f_lo <= f <= f_hi:
+                    m(f)
+            pts, i = best()
+            top = pts[i][1]
+            if top < FOCUS_GAIN_MIN * min(v for _, v in pts) or not 0 < i < len(pts) - 1:
                 raise edge_error()
-        # 3. noise: points where FWHM^2 has doubled, weighted least squares (noise of FWHM^2 grows with it)
-        d = float(np.clip(np.sqrt(y0 / p[0]), F_FIT_MIN_UM, F_STEP_UM))
-        if f_best - F_FIT_PAIRS[-1] * d < f_lo or f_best + F_FIT_PAIRS[-1] * d > f_hi:
-            raise edge_error()
-        for k in F_FIT_PAIRS:
-            w(f_best - k * d)
-            w(f_best + k * d)
-        near = [(f, v) for f, v in finite() if abs(f - f_best) <= 2.5 * d]
-        if len(near) >= 4:
-            fit = _vertex(near, w=1 / np.array(near)[:, 1])
-            if fit and abs(fit[0] - f_best) <= d:
-                f_best = fit[0]
+        # 4. least squares through the points above half the peak (log: a Gaussian), if its vertex is among them
+        f_best = pts[i][0]
+        near = [(x, -np.log(y)) for x, y in pts if y >= top / 2]
+        fit = _vertex(near) if len(near) >= 3 else None
+        if fit and min(x for x, _ in near) <= fit[0] <= max(x for x, _ in near):
+            f_best = fit[0]
         f_best = round(float(f_best), 1)
+        self.save_focus_image(label, f_best, None, None)   # the CSV gets the F found
         self.rig.move_f(f_best)
-        return f_best, [(f, np.sqrt(v) if np.isfinite(v) else np.nan) for f, v in sorted(seen.items())]
+        return f_best, [(f, v / top) for f, v in pts]
 
     def offset(self, arm, px_um, label, v_start):
         """ETL offset (amplitude 0) that puts the waist in the middle of the image. The waist position (vertex
@@ -559,6 +661,9 @@ class Calibrator:
         setups without a motorized focus; default True). Returns the list of channel results."""
         rig, arms = self.rig, [a for a in ARMS if a in job.get('arms', ARMS)]
         self.focus_enabled = bool(job.get('focus', True))
+        self.focus_dir = job.get('focus_images_dir')
+        if self.focus_dir:
+            self.say(f'focus images are saved to {self.focus_dir}')
         self.say('moving Y to the unload position')
         rig.move_y(rig.y_unload())
         rig.set_filter(job['filter'])
@@ -570,6 +675,7 @@ class Calibrator:
             self.check_abort()
             self.say(f'zoom -> {zoom}')
             rig.set_zoom(zoom)
+            self.mag = magnification(zoom)   # the coarse focus step scales with it
             rig.set_galvo_amplitude(0.0)   # after the zoom: a zoom change can rescale the galvo amplitude
             px_um = rig.pixel_size(zoom)
             f_found = {}
@@ -588,7 +694,8 @@ class Calibrator:
                     # offset first: the waist position does not depend on the focus (defocus adds the same to
                     # FWHM^2 everywhere), and focusing on the centred, narrow waist is more precise
                     lo, hi = rig.f_limits()
-                    f_start = self.check_beam(label, px_um, float(np.clip(f_start, lo, hi)))   # Y unloaded, galvo parked, filter set, laser on
+                    f_start, off_start = self.check_beam(arm, label, px_um, float(np.clip(f_start, lo, hi)),
+                                                         off_start)   # Y unloaded, galvo parked, filter set, laser on
                     self.start_phase('offset')
                     if self.focus_enabled:
                         try:

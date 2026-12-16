@@ -11,6 +11,7 @@ mesoSPIM/test/fixtures/
 *.log
 *.crash.txt
 !mesoSPIM/log/example.log
+mesoSPIM/log/etl_autoadjust_*/
 *.bin
 .idea
 mesoSPIM/legacy/*

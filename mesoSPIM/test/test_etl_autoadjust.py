@@ -265,15 +265,16 @@ class DriftingRig(SimRig):
 
 
 def test_sweep_solve_follows_a_settling_etl(tmp_path, monkeypatch):
-    """The ETL creeps by 0.1 V (1 mm of waist travel) with a 60 s time constant, restarting at every arm: the
-    solve must keep following it until it holds still, and store the settled offset, not the first solution."""
+    """The ETL creeps by 0.1 V (1 mm of waist travel) with a 45 s time constant, restarting at every arm: the
+    solve must keep following it until it holds still, and store the settled offset, not the first solution.
+    (45 s: settled within SETTLE_MAX_S also when the focus takes only 3 images and the solve starts early.)"""
     monkeypatch.setattr(ea, 'N_FRAMES', 1)
     path = _file(tmp_path)
     rig = DriftingRig(None)
     t_arm = {}
     def bias(t):
         t_arm.setdefault(rig.s['arm'], t)
-        return 0.1 * np.exp(-(t - t_arm[rig.s['arm']]) / 60.0)
+        return 0.1 * np.exp(-(t - t_arm[rig.s['arm']]) / 45.0)
     rig.bias = bias
     res = ea.run_with_restore(rig, dict(lasers=['561 nm'], zooms=['4x'], filter='Empty', file=path))
     assert res['ok'], res['message']
@@ -281,7 +282,7 @@ def test_sweep_solve_follows_a_settling_etl(tmp_path, monkeypatch):
         v0 = ea.sim_truth(1, 4.0, c['arm'])[1]
         first = next(q for q in c['track'] if q['solved'])
         assert c['settled'] and c['track'][-1]['t'] - first['t'] >= ea.SETTLE_WINDOW_S
-        assert abs(first['ideal_offset'] - v0) > 0.03       # the first solution was a transient one
+        assert abs(first['ideal_offset'] - v0) > 0.02       # the first solution was a transient one
         assert abs(c['offset'] - v0) < 0.012, (c['arm'], c['offset'], v0)
 
 
@@ -409,3 +410,60 @@ def test_progress_bar_fraction_and_time_left(tmp_path, monkeypatch):
     assert seen[-1] == (1.0, 0.0)
     # 4 channels (2 lasers x 2 arms): a quarter each
     assert any(abs(f - 0.25) < 0.02 for f in fr) and any(abs(f - 0.75) < 0.02 for f in fr)
+
+
+def test_focus_images_are_saved_with_a_csv(tmp_path, monkeypatch):
+    monkeypatch.setattr(ea, 'N_FRAMES', 1)
+    tifffile = pytest.importorskip('tifffile')
+    d = str(tmp_path / 'focus')
+    res = ea.run_with_restore(SimRig(), dict(lasers=['561 nm'], zooms=['4x'], filter='Empty', arms=['Left'],
+                                             file=_file(tmp_path), focus_images_dir=d))
+    assert res['ok'], res['message']
+    tifs = sorted(f for f in os.listdir(d) if f.endswith('.tif'))
+    rows = open(os.path.join(d, 'focus.csv')).read().splitlines()
+    assert rows[0].startswith('channel;F_um;focus_metric;min_fwhm_um') and len(tifs) == len(res['channels'][0]['focus_curve'])
+    assert tifs[0].startswith('4x_561_nm_Left_F') and tifffile.imread(os.path.join(d, tifs[0])).dtype == np.uint16
+    best = [r for r in rows if 'best F' in r]
+    assert len(best) == 1 and float(best[0].split(';')[1]) == res['channels'][0]['f_um']
+
+
+class FaintRig(SimRig):
+    """Clear medium: the beam is seen only at full laser power (min_intensity), and only while the waist is within
+    max_off_v of the image middle (a waist far outside the image spreads the light out)."""
+    def __init__(self, min_intensity=100, max_off_v=None):
+        super().__init__()
+        self.min_intensity, self.max_off_v = min_intensity, max_off_v
+
+    def snap(self):
+        off = self.s['etl'][self.s['arm']][0]
+        v0 = ea.sim_truth(LASERS.index(self.s['laser']), ea.magnification(self.s['zoom']), self.s['arm'])[1]
+        self.beam = self.s['intensity'] >= self.min_intensity and (self.max_off_v is None or abs(off - v0) <= self.max_off_v)
+        return super().snap()
+
+
+def test_faint_beam_turns_the_laser_up_to_100_percent(tmp_path, monkeypatch):
+    monkeypatch.setattr(ea, 'N_FRAMES', 1)
+    msgs = []
+    res = ea.run_with_restore(FaintRig(), dict(lasers=['561 nm'], zooms=['4x'], filter='Empty', arms=['Left'],
+                                               file=_file(tmp_path)), progress=msgs.append)
+    assert res['ok'], res['message']
+    assert any('laser intensity -> 100 %' in m for m in msgs)
+    assert res['channels'][0]['intensity'] == 100
+
+
+def test_waist_far_outside_is_found_by_the_etl_offset_scan(tmp_path, monkeypatch):
+    monkeypatch.setattr(ea, 'N_FRAMES', 1)
+    rig, msgs = FaintRig(min_intensity=0, max_off_v=0.6), []
+    rig.s['etl']['Left'] = [1.0, 0.5]   # stored offset 1.45 V from the truth: no beam in the image
+    res = ea.run_with_restore(rig, dict(lasers=['561 nm'], zooms=['4x'], filter='Empty', arms=['Left'],
+                                        file=_file(tmp_path)), progress=msgs.append)
+    assert res['ok'], res['message']
+    assert any('ETL offset scan' in m for m in msgs) and any('beam visible' in m and 'ETL offset 2.00 V' in m for m in msgs)
+    assert abs(res['channels'][0]['offset'] - ea.sim_truth(1, 4.0, 'Left')[1]) < 0.02
+
+
+def test_no_beam_anywhere_says_what_was_tried(tmp_path, monkeypatch):
+    monkeypatch.setattr(ea, 'N_FRAMES', 1)
+    res = ea.run_with_restore(SimRig(beam=False), dict(lasers=['561 nm'], zooms=['4x'], filter='Empty', arms=['Left'],
+                                                      file=_file(tmp_path)))
+    assert res['no_beam'] and 'laser up to 100 %' in res['message'] and '1.0..4.0 V' in res['message']
