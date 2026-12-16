@@ -56,6 +56,8 @@ F_STEP_LIMITS_UM = (50.0, 250.0)
 F_TOL_UM = 10.0              # peak steps stop when the vertex is this close to a measured F
 F_MAX_STEPS = 4
 FOCUS_ROI_HALF_PX = 128      # focus metric: rows of the beam +/- this, the full image width
+FOCUS_WIDTH_RATIO = 1.3      # focus search on the beam width (1/FWHM^2, narrowest beam) once it changes this much (max/min)
+FOCUS_WIDTH_MAX_FOV = 0.05   # ... and the narrowest beam is below this fraction of the field of view (a real beam width)
 FOCUS_SEGMENTS = 8           # the metric: median over the middle 3 of this many segments along the beam (see focus_metric())
 FOCUS_DESPIKE_PX = 31        # focus metric on the running median along the beam: spots shorter than ~half this drop out
 FOCUS_GAIN_MIN = 1.5         # the metric at the best F must be this x its lowest value seen, else "no focus found"
@@ -496,13 +498,37 @@ class Calibrator:
         measured, until it is within F_TOL_UM of a measured F; then at least FOCUS_SPLINE_MIN_PTS points (half
         steps next to the best one); midpoints next to a peak sharper than the spacing (focus_refine_points(), at most
         FOCUS_REFINE_MAX images); the peak of a smoothing spline through all of them (focus_peak()).
+        The metric adapts: as soon as the static beam's narrowest FWHM changes by FOCUS_WIDTH_RATIO over the points
+        measured (and is a real width, FOCUS_WIDTH_MAX_FOV), the search works on 1/FWHM^2 instead, for all points
+        (self.focus_mode 'width'). DCT entropy is highest for white noise: a faint beam (water) that defocuses
+        becomes noise and looks sharper (5x benchtop, Left: the beam widened from 64 to 238 um while the sharpness
+        rose 5x, and the search went 900 um the wrong way). At low zoom the width hardly changes and the sharpness
+        stays (2x: 1.06-1.14x over the first three images).
         Returns (best F, [(F, metric / its peak)]); the spline is in self.focus_fit."""
         self.start_phase('focus')
         lo, hi = self.rig.f_limits()
         f_lo, f_hi = max(lo, f_start - F_RANGE_UM), min(hi, f_start + F_RANGE_UM)
         step = float(np.clip(F_STEP_UM * 2.0 / getattr(self, 'mag', 2.0), *F_STEP_LIMITS_UM))
         seen, beam = {}, {}   # F -> focus metric; F -> beam found by measure()
+        sharp, wid = {}, {}   # F -> sharpness; F -> narrowest beam FWHM (um, inf if not measured)
         row = None            # the beam rows of the metric: set at the first image with the beam, then the same
+        self.focus_mode = 'sharpness'
+        fov = [None]
+
+        def value(f):
+            if self.focus_mode == 'sharpness':
+                return sharp[f]
+            return 1.0 / wid[f] ** 2 if np.isfinite(wid[f]) and wid[f] > 0 else 0.0
+
+        def adapt():   # the beam width changes clearly: search on it (in place: seen is shared)
+            w = [wid[f] for f in seen if np.isfinite(wid[f])]
+            if (self.focus_mode == 'sharpness' and len(w) >= 3 and fov[0] and min(w) < FOCUS_WIDTH_MAX_FOV * fov[0]
+                    and max(w) >= FOCUS_WIDTH_RATIO * min(w)):
+                self.focus_mode = 'width'
+                self.say(f'{label}: the beam width changes {max(w) / min(w):.1f}x over the focus points: '
+                         f'focusing on the narrowest beam')
+                for f in seen:
+                    seen[f] = value(f)
 
         def m(f):
             nonlocal row
@@ -514,8 +540,12 @@ class Calibrator:
                 r = measure(img, px_um)
                 if row is None and r is not None:
                     row = focus_metric(img)[1]
-                seen[f], beam[f] = (focus_metric(img, row)[0] if row is not None else 0.0), r is not None
-                self.save_focus_image(label, f, img, r, seen[f])
+                sharp[f], beam[f] = (focus_metric(img, row)[0] if row is not None else 0.0), r is not None
+                wid[f] = float(np.min(r['fwhm_smooth_um'])) if r is not None else np.inf
+                if r is not None:
+                    fov[0] = r['fov_um']
+                seen[f] = value(f)
+                self.save_focus_image(label, f, img, r, sharp[f])
             return seen[f]
 
         def edge_error():
@@ -539,6 +569,7 @@ class Calibrator:
         seen = {c: seen[c]}   # images before the beam was seen have no metric rows: measured again if needed
 
         def best():
+            adapt()
             pts = sorted(seen.items())
             return pts, max(range(len(pts)), key=lambda j: pts[j][1])
 
@@ -947,6 +978,7 @@ class Calibrator:
                               beam_length_um=info['beam_length_um'], tolerance_um=info['tolerance_um'],
                               intensity=self.intensity, focus_curve=f_curve, offset_curve=off_curve,
                               focus_fit=getattr(self, 'focus_fit', []) if self.focus_enabled else [],
+                              focus_mode=getattr(self, 'focus_mode', 'sharpness'),
                               profile_x_um=r['x_um'], profile_fwhm_um=r['fwhm_um'],
                               profile_smooth_um=r['fwhm_smooth_um'], uniformity=r['uniformity'],
                               mean_fwhm_um=float(np.mean(r['fwhm_um'])), fov_um=r['fov_um'],

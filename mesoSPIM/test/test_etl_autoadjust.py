@@ -523,8 +523,10 @@ def test_focus_search_resolves_a_sharp_peak(tmp_path, monkeypatch):
 
 def test_fine_focus_corrects_a_sharpness_peak_fooled_by_a_spike(tmp_path, monkeypatch):
     """5x benchtop, Left arm in water: a spike in one image put the sharpness peak where the beam was 39-42 um wide.
-    The last step (sweep running, smallest median FWHM) must bring F back to the true focus."""
+    The last step (sweep running, smallest median FWHM) must bring F back to the true focus. (The search's switch to
+    the beam width would find the focus already: off here, to test the fine-tune on its own.)"""
     monkeypatch.setattr(ea, 'N_FRAMES', 1)
+    monkeypatch.setattr(ea, 'FOCUS_WIDTH_RATIO', np.inf)
     rig, msgs = SimRig(), []
     f0 = ea.sim_truth(1, 4.0, 'Left')[0]
     fake = f0 + 150.0   # the sharpness metric peaks here, not at the focus
@@ -640,3 +642,21 @@ def test_focus_peak_always_returns_a_curve_for_the_report():
     assert curve, 'no curve for the report'
     cx, cy = np.array(curve).T
     assert abs(cx[np.argmax(cy)] - f) < 2.0
+
+
+def test_focus_follows_the_beam_width_when_the_sharpness_points_away(monkeypatch):
+    """5x benchtop in water: a faint beam that defocuses turns into noise, and the DCT entropy rose 5x while the beam
+    widened from 64 to 238 um; the search went 900 um the wrong way. Once the width changes clearly, the search
+    works on the narrowest beam."""
+    monkeypatch.setattr(ea, 'N_FRAMES', 1)
+    rig, msgs = SimRig(), []
+    zoom = '4x'
+    mag = ea.magnification(zoom); f0, v0 = ea.sim_truth(1, mag, 'Left')
+    rig.s.update(zoom=zoom, laser='561 nm', galvo=0.0, y=6000.0); rig.s['etl']['Left'] = [v0, 0.0]
+    monkeypatch.setattr(ea, 'focus_metric',   # sharper the further out of focus: the noise-dominated case
+                        lambda img, row=None: (1.0 + abs(rig.s['f'] - f0) / 100.0, 128))
+    cal = ea.Calibrator(rig); cal.mag = mag
+    cal.say = msgs.append
+    fb, curve = cal.focus(f0 + 100, rig.pixel_size(zoom), 'sim')
+    assert cal.focus_mode == 'width' and any('focusing on the narrowest beam' in m for m in msgs)
+    assert abs(fb - f0) < 15, (fb, f0, curve)

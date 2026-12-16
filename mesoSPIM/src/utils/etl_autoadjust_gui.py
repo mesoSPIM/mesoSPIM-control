@@ -199,7 +199,10 @@ def caption_blocks(result, arms_run):
     tol = (ea.UNIFORMITY_MAX - 1) * 100
     return [
         ("Best focus (ETL amplitude 0).",
-         "Focus metric: image sharpness, the normalized Shannon entropy of the 2D DCT of the beam rows (+/- 128 "
+         "Focus metric (named per channel in the legend): image sharpness, or, once the static beam's narrowest FWHM "
+         "changes 1.3x over the focus points (5x and above, as a rule), the narrowest beam, 1/FWHM^2: a faint beam "
+         "that defocuses turns into noise, which the sharpness rates as sharp (5x benchtop in water: the beam widened "
+         "from 64 to 238 um while the sharpness rose 5x). Sharpness: the normalized Shannon entropy of the 2D DCT of the beam rows (+/- 128 "
          "px around the beam, the full image width), as the Optimizer's autofocus (Royer et al. 2016); higher is "
          "sharper, independent of the laser power. Small bright spots (particles in the beam) are clipped first. "
          "ETL ramp off (static beam). Search: coarse steps (250 um at 2x, x 2 / zoom), then the vertex of a "
@@ -433,7 +436,8 @@ def report_figure(result):
             col = f"C{keys.index((c['zoom'], c['laser'])) % 10}"
             if len(c['focus_curve']):
                 f, w = np.array(c['focus_curve'], dtype=float).T
-                a1.plot(f - f_ref, w, color=col, label=name, ls='none', marker='o', ms=4)   # measured
+                tag = 'narrowest beam' if c.get('focus_mode') == 'width' else 'sharpness'
+                a1.plot(f - f_ref, w, color=col, label=f'{name} ({tag})', ls='none', marker='o', ms=4)   # measured
                 if c.get('focus_fit'):   # the smoothing spline whose peak is the best F
                     f, w = np.array(c['focus_fit'], dtype=float).T
                     a1.plot(f - f_ref, w, color=col, ls='--', lw=1.3)
@@ -466,7 +470,7 @@ def report_figure(result):
                                 label=None if ara.patches else 'grey: sheet < 10 % thicker than at the waist')
             plot_beam_profile(a0, c, name, col)
         ao.axhline(0, color='0.4', lw=0.8)
-        a1.set(title='Best focus', ylabel='sharpness / peak (DCT Shannon)',
+        a1.set(title='Best focus', ylabel='focus metric / peak',
                xlabel=f'F - {f_ref:.0f} um (best F of {ref_name}) (um)' if ref_name else 'F (um)')
         ao.set(title='ETL offset: waist to the image middle', xlabel='ETL offset (V)',
                ylabel='waist - middle (mm)')
@@ -497,7 +501,7 @@ def report_figure(result):
             if any(c.get('focus_fit') for c in mine):   # what the marks mean, in grey
                 h += [a1.plot([], [], ls='none', marker='o', ms=4, color='0.4')[0],
                       a1.plot([], [], ls='--', lw=1.3, color='0.4')[0]]
-                l += ['sharpness, measured (ETL static)', 'smoothing spline']
+                l += ['measured (ETL static)', 'smoothing spline']
             if any(len(c['focus_curve']) for c in mine):
                 h += [a1.plot([], [], ls='none', marker='o', ms=9, mfc='0.6', mec='black', mew=1.2)[0]]
                 l += ['best F (after the fine-tune, thinnest swept sheet)']
