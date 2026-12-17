@@ -560,7 +560,7 @@ def test_offset_search_rejects_a_line_of_the_wrong_sign(monkeypatch):
     monkeypatch.setattr(ea, 'measure', bad_probe)
     cal = ea.Calibrator(rig)
     cal.say = msgs.append
-    off, pts, r = cal.offset('Left', rig.pixel_size('4x'), 'sim', v0 + 0.1, gain=ea.SIM_GAIN_UM_PER_V)
+    off, pts, r = cal.offset('Left', rig.pixel_size('4x'), 'sim', v0 + 0.17, gain=ea.SIM_GAIN_UM_PER_V)
     assert any('does not match the last laser' in m for m in msgs), msgs
     assert abs(off - v0) < 0.02, (off, v0, pts)
 
@@ -653,3 +653,66 @@ def test_setup_dialog_saves_the_report_only_when_ticked(tmp_path):
     assert not d.save_report.isChecked() and d.job()['report_file'] is None
     d.save_report.setChecked(True)
     assert d.job()['report_file'].endswith('_report.png') and os.path.join('log', 'etl_autoadjust_') in d.job()['report_file']
+
+
+def test_a_saturated_focus_image_is_retaken_with_one_snap(monkeypatch):
+    """Benchtop 2026-12-16 17:45: the count of saturated pixels overwrote the number of snaps, so the retake after
+    'saturated, laser intensity -> 50 %' took 237 snaps (and their median), and the run stood still."""
+    rig = SimRig()
+    rig.s.update(zoom='4x', laser='561 nm', galvo=0.0, y=6000.0)
+    snaps = [0]
+
+    def snap():
+        snaps[0] += 1
+        img = np.full((64, 64), 100, np.uint16)
+        if snaps[0] == 1:
+            img[:20, :20] = 65535
+        return img
+    rig.snap = snap
+    cal = ea.Calibrator(rig)
+    cal.image(1)   # one snap saturated (a particle): not in the second snap, so the laser stays
+    assert snaps[0] == 2 and cal.intensity == ea.INTENSITY
+    snaps[0] = -10   # every snap saturated until then: the beam itself. Dimmed once, then one snap again
+    rig.snap = lambda: (snaps.__setitem__(0, snaps[0] + 1), np.full((64, 64), 65535 if snaps[0] <= -7 else 100, np.uint16))[1]
+    cal.image(1)
+    assert cal.intensity == ea.INTENSITY // 2 and snaps[0] == -6
+
+
+def test_two_snaps_combine_to_an_image_without_particles():
+    """Benchtop 2026-12-17 (5x, 488 nm, water): every snap had 20-36 saturated particles, at other places in the next
+    snap. Of two snaps the smaller value per pixel has none of them, and the beam is unchanged."""
+    rng = np.random.default_rng(3)
+    px = 0.85
+    clean = ea.simulate_beam_image((600, 2048), px, 0, 5.0, 'Left', ea.sim_truth(0, 5.0, 'Left')[0], 2.4, 0.0, 20,
+                                   rng=np.random.default_rng(1))
+
+    def snap():
+        img = clean.copy()
+        for y, x in rng.integers(0, (560, 2000), (8, 2)):   # particles 40 px across, also on the beam
+            img[y:y + 40, x:x + 40] = 65535
+        return img
+    one, two, three = (ea.combine_frames([snap() for _ in range(n)]) for n in (1, 2, 3))
+    assert (one == 65535).sum() > 8000 and one.dtype == two.dtype == three.dtype == np.uint16
+    for img in (two, three):   # what is left is where particles of different snaps overlap
+        assert (img == 65535).sum() < 0.05 * (one == 65535).sum()
+        assert abs(ea.beam_width(img.astype(float), px) / ea.beam_width(clean.astype(float), px) - 1) < 0.03
+
+
+@pytest.mark.parametrize('factor', [1.5, 0.67])
+def test_sweep_solve_converges_with_a_static_gain_that_is_off(monkeypatch, factor):
+    """Benchtop 2026-12-16 17:49: the static gain was 1.5x off (first amplitude 0.171 instead of 0.264 V). The
+    amplitude was corrected through that gain, overshot at every step (0.351, 0.238, 0.283, 0.251 ...) and the
+    solve did not converge in 8 steps. The correction is the measured error in volts: solved at the second step."""
+    monkeypatch.setattr(ea, 'N_FRAMES', 1)
+    rig = SimRig()
+    rig.s.update(y=6000.0, galvo=0.0, laser='561 nm')
+    f_best, v0 = ea.sim_truth(1, 4.0, 'Left')
+    rig.s['f'] = f_best
+    cal = ea.Calibrator(rig)
+    px = rig.pixel_size('4x')
+    r0 = cal.measure_at(lambda v: rig.set_etl('Left', offset=v, amplitude=0.0), v0, px)
+    off, amp, r, info = cal.refine('Left', v0 + 0.01, px, 'test', factor * ea.SIM_GAIN_UM_PER_V, r0)
+    true_amp = 512 * 6.5 / (2 * ea.SIM_GAIN_UM_PER_V)
+    assert abs(off - v0) < 0.01 and abs(amp - true_amp) < 0.02 * true_amp / 0.166, (off, amp)
+    assert abs(info['track'][1]['amplitude'] - true_amp) < 0.1 * true_amp, [q['amplitude'] for q in info['track']]
+    assert info['track'][1]['solved']

@@ -27,7 +27,7 @@ settings file.
 
 The beam measurement is analyse_beam() of the Beam Profile tool: Gaussian fits across the beam in
 column bins, with median profiles and outlier rejection, so dust and scatter spots do not bias it.
-Each setting is measured on the median of N_FRAMES snaps (moving particles drop out).
+Each setting is measured on N_FRAMES snaps combined by combine_frames() (moving particles drop out).
 
 Hardware goes through a "rig" (CoreRig here, a simulated one in the tests). Nothing in this module
 touches Qt widgets; the dialogs are in etl_autoadjust_gui.py.
@@ -64,8 +64,10 @@ FINE_GAIN_MIN = 1.1          # ... used only if the widest measured beam is this
 CHECK_F_UM = (500.0, 1000.0)   # beam check: also look at the start F +/- these before handing back to the GUI
 OFFSET_RANGE_V = (1.0, 4.0)  # allowed ETL offsets (amplitude 0)
 OFFSET_GAIN_RATIO = 3.0      # offset step: a fitted waist travel per volt this far (or of the other sign) from the last laser's -> that one
-OFFSET_PROBE_V = 0.25        # second offset, from the start one: the waist must move well beyond the noise
-OFFSET_TOL = 0.005           # waist this close to the middle (fraction of the field): done
+OFFSET_PROBE_V = 0.25        # second offset, from the start one: the waist must move well beyond the noise ...
+OFFSET_PROBE_NEAR_V = 0.1    # ... but stay in or near the image when it starts inside it (0.25 V: 1.5 mm at 5x, poorly
+                             # located, and the lens crept back for 20 s afterwards)
+OFFSET_TOL = 0.02            # waist this close to the middle (fraction of the field): done; the sweep solve does the rest
 OFFSET_MAX_STEPS = 6
 AMP_RANGE_V = (0.0, 1.0)     # allowed ETL amplitudes
 ETL_V_LIMITS = (0.0, 5.0)    # hard ETL input limits: offset +/- amplitude must stay inside (damage beyond)
@@ -74,7 +76,7 @@ TRACK_SHIFT_FOV = (0.12, 0.3)   # sweep solve: images at the offset +/- the volt
 TRACK_TOL_FOV = 0.004        # solved: offset and amplitude errors move the waist by less than this x FOV (10 um at 5x) ...
 TRACK_TOL_L = 0.1            # ... or this x L if that is more (0.1 L: the sheet is 0.5 % thicker)
 TRACK_MAX_STEPS = 8          # Newton steps (3 images each) to get there; it takes 2-3
-SETTLE_WINDOW_S = 40.0       # settled: the ideal offset, followed over this time (and >= 3 steps), ...
+SETTLE_WINDOW_S = 20.0       # settled: the ideal offset, followed over this time (and >= 3 steps), ...
 SETTLE_DRIFT_PER_MIN = 0.75  # ... moves the waist by less than this x the tolerance above per minute (8 um/min at 5x)
 SETTLE_MAX_S = 120.0         # stop following a drifting ETL after this time per arm and channel (warning in the report)
 UNIFORMITY_MAX = ASLM_UNIFORMITY_MAX   # max / min FWHM along the beam: 1.3, 30 % widening (Beam Profile tool, ASLM)
@@ -87,8 +89,11 @@ BEAM_SIGNAL_TARGET = 2000    # counts above background at the beam's peak (media
                              # the next steps defocus it, and the offset search then fails ("beam waist not found next to")
 INTENSITY_MAX = 100          # beam search: no beam at INTENSITY -> this (clear media, e.g. water, scatter little)
 SEARCH_OFFSETS_V = (1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0)   # beam search, last: ETL offsets (amplitude 0) at each F
-N_FRAMES = 3                 # snaps per setting, median
-SATURATED_MIN_PX = 30        # the beam is saturated when at least this many pixels of the median image are at full scale
+N_FRAMES = 2                 # snaps per setting, combined by combine_frames(): particles drop out
+SWEEP_FRAMES = 1             # snaps per image of the sweep solve (3 images per step, many steps: noise averages out)
+FINAL_FRAMES = 5             # snaps (combined) of the last image, on which the beam uniformity is judged: with one snap
+                             # max/min FWHM scattered 1.21-1.31 (Right) and 1.29-1.36 (Left) between runs on the benchtop
+SATURATED_MIN_PX = 30        # the beam is saturated when at least this many pixels of the combined image are at full scale
 ARMS = ('Left', 'Right')
 CHANNEL_S_GUESS = 90.0       # time per arm and channel for the progress estimate, until the first one is measured
 # progress within a channel when its phase starts (fraction of the channel): beam check, offset, focus, sweep solve
@@ -116,6 +121,18 @@ def magnification(zoom):
     """'5x Mitutoyo' -> 5.0"""
     m = re.match(r'\s*([\d.]+)\s*[xX]', str(zoom))
     return float(m.group(1)) if m else 1.0
+
+
+def combine_frames(frames):
+    """One image from snaps taken with the same settings, without the particles: per pixel the lower median (of two
+    snaps the smaller value, of three the middle one). Particles diffuse freely, so one is at a given pixel in one
+    snap and not in the next; the beam is the same in all. Unlike the plain median, two snaps are enough, and a
+    pixel only keeps a particle when more than half of the snaps have one there. Keeps the dtype."""
+    if len(frames) == 1:
+        return np.asarray(frames[0])
+    a = np.stack(frames)
+    k = (len(frames) - 1) // 2
+    return a.min(axis=0) if k == 0 else np.partition(a, k, axis=0)[k]
 
 
 def measure(img, px_um):
@@ -175,8 +192,8 @@ def beam_width(img, px_um):
     """Width (um) of the static beam at its narrowest, for the detection focus, or None if no beam is seen.
     Per segment along the beam (FOCUS_SEGMENTS): the profile across the beam is the median along the beam
     (noise and particles drop out), its width the equivalent width, area / peak, over the rows around the peak
-    above 5 % of it (no fit: it also holds for a beam hundreds of um wide). The narrowest segment counts: the
-    waist, where the beam's own width is smallest and the defocus blur shows best.
+    above 5 % of it (no fit: it also holds for a beam hundreds of um wide). The second narrowest segment counts:
+    near the waist, where the beam's own width is smallest and the defocus blur shows best.
 
     Detection defocus adds in quadrature, width^2 = w0^2 + (k (F - F0))^2: a parabola in F with one minimum, near
     focus and far from it. On the saved focus images of the benchtop (2026-12-16, 2x and 5x, 3 lasers, both arms)
@@ -194,7 +211,10 @@ def beam_width(img, px_um):
         lo = i - int(np.argmax(low[i::-1])) if low[:i + 1].any() else 0
         hi = i + int(np.argmax(low[i:])) if low[i:].any() else len(p) - 1
         out.append(p[lo:hi + 1].sum() / sm[i])
-    return float(min(out)) * px_um if len(out) >= 2 else None
+    # the second narrowest: one segment can read far too narrow. On the benchtop (5x, 488 nm, 600-800 um out of focus,
+    # beam peak 150 counts) single snaps had one segment at 95 um between neighbours at 124 and 131 um, the search
+    # took that image for the narrowest and walked away from the focus
+    return float(sorted(out)[1]) * px_um if len(out) >= 2 else None
 
 
 def focus_fit(pts, near=True):
@@ -315,17 +335,26 @@ class Calibrator:
             raise Aborted('Aborted by the user.')
 
     def image(self, n=None):
-        """Median of n (N_FRAMES) snaps; halves the intensity and retakes while the BEAM is saturated: at least
-        SATURATED_MIN_PX pixels at full scale in the median image. A bright particle drifting through the beam
-        saturates a few pixels of one frame only, and must not dim the laser (on the benchtop two such particles
-        took it from 33 to 8 %, and the defocused beam of the first image was then too faint to be found)."""
+        """n (N_FRAMES) snaps combined by combine_frames() (particles drop out); halves the intensity and retakes
+        while the BEAM is saturated: at least SATURATED_MIN_PX pixels at full scale in the combined image. Particles
+        drifting through the beam saturate pixels of one frame only, and must not dim the laser. On the benchtop
+        (5x, 488 nm, water) every single snap had 13-130 saturated pixels in 20-36 particles up to 43 px across
+        (93 px with the ETL sweeping): with one snap the laser went 100 -> 50 -> 25 -> 12 % until the beam could
+        not be measured. A single saturated snap is therefore confirmed with a second one before the laser is dimmed:
+        the beam saturates the same pixels again, a particle has moved on."""
         while True:
-            self.check_abort()
-            frames = [self.rig.snap() for _ in range(n or N_FRAMES)]
-            med = np.median(np.stack(frames), axis=0)
-            saturated, _, n = saturation(med.astype(frames[0].dtype))
-            if not (saturated and n >= SATURATED_MIN_PX):
-                return med.astype(float)
+            frames = []
+            for _ in range(n or N_FRAMES):
+                self.check_abort()
+                frames.append(self.rig.snap())
+            sat = lambda q: (lambda r: r[0] and r[2] >= SATURATED_MIN_PX)(saturation(q))
+            img = combine_frames(frames)
+            if len(frames) == 1 and sat(img):
+                self.check_abort()
+                frames.append(self.rig.snap())
+                img = combine_frames(frames)
+            if not sat(img):
+                return np.asarray(img, dtype=float)
             if self.intensity <= 1:
                 raise AutoadjustError('Image saturated even at 1 % laser intensity: reduce the camera exposure.')
             self.intensity = max(1, self.intensity // 2)
@@ -356,9 +385,9 @@ class Calibrator:
         except Exception as e:
             logger.warning(f'ETL autoadjust: saving the focus image failed: {e}')
 
-    def measure_at(self, setter, value, px_um):
+    def measure_at(self, setter, value, px_um, n=None):
         setter(value)
-        return measure(self.image(), px_um)
+        return measure(self.image(n), px_um)
 
     def brighten(self, label, px_um):
         """A beam just seen: raise the laser until its peak is BEAM_SIGNAL_TARGET counts above the background
@@ -614,12 +643,13 @@ class Calibrator:
             raise NoBeam(f'{label}: beam waist not found at ETL offset {v_start:.3f} V.')
         fov = rs[pts[0][0]]['fov_um']
         center = fov / 2
-        probe = OFFSET_PROBE_V if pts[0][0] <= (lo + hi) / 2 else -OFFSET_PROBE_V
+        size = OFFSET_PROBE_NEAR_V if 0 <= pts[0][1] <= fov else OFFSET_PROBE_V
+        probe = size if pts[0][0] <= (lo + hi) / 2 else -size
         if gain:   # towards the middle, as the last laser's waist travel says
-            probe = OFFSET_PROBE_V * float(np.sign((center - pts[0][1]) / gain) or 1.0)
+            probe = size * float(np.sign((center - pts[0][1]) / gain) or 1.0)
         for _ in range(OFFSET_MAX_STEPS):
             best = sorted(pts, key=lambda q: abs(q[1] - center))
-            if abs(best[0][1] - center) <= OFFSET_TOL * fov and len(best) > 1:   # 2 points: the gain (um/V)
+            if abs(best[0][1] - center) <= OFFSET_TOL * fov and (len(best) > 1 or gain):   # 2 points: the gain (um/V), unless known
                 break
             if len(best) < 2:   # the probe: away from the start, the other side if that gave no waist
                 v = next((v for v in (pts[0][0] + probe, pts[0][0] - probe) if round(v, 3) not in tried), None)
@@ -650,7 +680,7 @@ class Calibrator:
         r0: the static, focused beam at that offset: its length L sets the size of the +/- dv step (the waist
         moves by L: FWHM^2 doubles, a clear signal also for a long beam at low zoom) and the tolerance.
         Each step: images at the offset and +/- dv -> tracking_error() -> offset -= alpha, and the amplitude
-        scaled by G / (G + beta), G = fov / 2 / um_per_v being the volts the ETL must sweep from the middle to
+        set to a - beta (the error in volts), G = fov / 2 / um_per_v being the volts the ETL must sweep from the middle to
         the edge of the image (the first amplitude is |G|: the ramp as long as the camera readout). Steps go on
         until the solution holds still (see SETTLE_*). Returns (offset, amplitude, measurement, info)."""
         fov = r0['fov_um']
@@ -680,7 +710,7 @@ class Calibrator:
         while True:
             self.check_abort()
             self.say(f'{label}: sweep solve {len(track) + 1}, offset {o:.3f} V, amplitude {a:.3f} V')
-            rs = [self.measure_at(set_etl, v, px_um) for v in ((o, a), (o + dv, a), (o - dv, a))]
+            rs = [self.measure_at(set_etl, v, px_um, SWEEP_FRAMES) for v in ((o, a), (o + dv, a), (o - dv, a))]
             e = tracking_error(*rs, dv)
             if e is None:
                 raise AutoadjustError(f'{label}: beam not measurable with the sweep running '
@@ -696,12 +726,19 @@ class Calibrator:
                 o, a = fit(off, abs(G))
                 a_start = a
                 continue
-            ratio = (G + e['beta']) / G     # ETL volts swept / volts needed
-            if ratio < 0.2:
+            # the amplitude error is beta volts (tracking_error(): independent of the gain): the amplitude needed is
+            # a - beta (a + beta where the gain is negative). Not a x G / (G + beta) with the static G: on the benchtop that G was 1.5x too small
+            # (0.171 instead of 0.264 V), every step overshot (0.171, 0.351, 0.238, 0.283, 0.251, 0.280 V ...) and
+            # the solve did not converge in 8 steps
+            need = a - np.sign(G) * e['beta']   # G < 0: an arm whose waist moves towards smaller x with the voltage
+            # a ramp against the rolling shutter: seen at the first step, where a = |G| (later steps cannot tell it
+            # from a too small amplitude)
+            ratio = (G + e['beta']) / G if not track else 1.0     # ETL volts swept / volts needed
+            if ratio < 0.2 or need <= 0:
                 raise AutoadjustError(f'{label}: the beam waist does not follow the rolling shutter (it sweeps '
                                       f'{ratio:+.1f} x the needed way). Check the ETL ramp direction (rising/falling '
                                       'swapped between the arms), the camera scan direction and the timing.')
-            ideal = (o - e['alpha'], a / ratio)
+            ideal = (o - e['alpha'], need)
             # solved: both errors are small against the +/- dv images. Not < tol: a drifting ETL leaves an offset
             # error at every step, and the amplitude error of one step is noisy (+/- 2 % on the benchtop Right
             # arm); both are dealt with below, by following and by averaging, not by calling the step unsolved
@@ -813,7 +850,7 @@ class Calibrator:
                     pts = np.array(off_curve, dtype=float)   # gain: a waist far outside the image is poorly located
                     near = pts[np.abs(pts[:, 1] - r0['fov_um'] / 2) <= r0['fov_um']]
                     pts = near if len(near) > 1 and np.ptp(near[:, 0]) > 0.02 else pts
-                    um_per_v = np.polyfit(pts[:, 0], pts[:, 1], 1)[0]
+                    um_per_v = np.polyfit(pts[:, 0], pts[:, 1], 1)[0] if len(pts) > 1 else gain
                     off_static = off
                     prev_off[arm] = (off_static, float(um_per_v))
                     r0 = self.measure_at(lambda v: rig.set_etl(arm, offset=v, amplitude=0.0), off, px_um) or r0   # focused
@@ -826,6 +863,9 @@ class Calibrator:
                         r = r_fine if r_fine is not None and r_fine['coverage'] >= COVERAGE_MIN else r
                         if f_found.get(laser) == f_sharp:
                             f_found[laser] = f
+                    r_last = self.measure_at(lambda v: rig.set_etl(arm, offset=v[0], amplitude=v[1]), (off, amp), px_um,
+                                             FINAL_FRAMES)   # the beam as adjusted: profile and uniformity of the report
+                    r = r_last if r_last is not None and r_last['coverage'] >= COVERAGE_MIN else r
                     ch = dict(zoom=zoom, laser=laser, arm=arm, f_um=f, focus_optimized=self.focus_enabled,
                               f_sharp_um=f_sharp, fine_curve=[(a, b) for a, b in fine_curve if np.isfinite(b)],
                               offset=off, amplitude=amp,
