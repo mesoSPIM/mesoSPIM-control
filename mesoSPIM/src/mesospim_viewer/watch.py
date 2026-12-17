@@ -413,6 +413,9 @@ class Library:
         self._to_open_from_files: list[tuple[float, Dataset]] = []
         self._plane_at = -1e9
         self._offered: list[dict] | None = None
+        # Where the newest plane of the run lies, for its outline in the picture
+        # (x and y from low to high, z its depth, in micrometres), or None.
+        self._newest: dict | None = None
         # The acquisition table, as the microscope last said (plan): its tiles' places,
         # the tiles of the rows selected in it, and its channels.
         self._plan: tuple = ((), (), ())
@@ -1415,6 +1418,46 @@ class Library:
         if offered != self._offered:
             self._offered = offered
             self.viewer.offer(offered)
+            self._outline()
+
+    def _outline(self) -> None:
+        """Bring the orientation aids in the picture up to date (``Viewer.aids``): the
+        box around everything that is shown, an outline for each of its tiles, and the
+        outline of the newest plane of a run.
+
+        They are worked out from what the panel lists, so the picture and the list
+        always agree. An acquisition that is not shown has no outlines, and neither
+        has the acquisition table, which holds no data."""
+        tiles = []
+        spans: dict[str, list[float]] = {"x": [], "y": [], "z": []}
+        for entry in self._offered or ():
+            if not entry.get("shown"):
+                continue
+            for position in entry.get("positions") or ():
+                um = position.get("um") or {}
+                if "x" not in um or "y" not in um:
+                    continue
+                tiles.append({"x": um["x"], "y": um["y"], "state": _AID_STATES.get(position.get("state"), "saved")})
+                for axis, edges in spans.items():
+                    edges.extend(um.get(axis, ()))
+        aids: dict = {}
+        if tiles:
+            aids["tiles"] = tiles
+            if all(spans.values()):
+                aids["box"] = {axis: [min(edges), max(edges)] for axis, edges in spans.items()}
+            if self._newest is not None:
+                aids["newest"] = self._newest
+        self.viewer.aids(aids or None)
+
+    def _mark_newest(self, place: dict | None, depth: float | None = None) -> None:
+        """Remember where the newest plane of the run lies (the place of its tile and
+        its own depth), or that there is none, and draw its outline."""
+        newest = None
+        if place is not None and depth is not None and "x" in place and "y" in place:
+            newest = {"x": place["x"], "y": place["y"], "z": float(depth)}
+        if newest != self._newest:
+            self._newest = newest
+            self._outline()
 
     @staticmethod
     def _positions(dataset: Dataset) -> list[dict]:
@@ -1545,6 +1588,7 @@ class Library:
         if not self.collecting:
             # Live off: nothing comes in, so there is nothing to follow.
             self.viewer.look_at_newest()
+            self._mark_newest(None)
             return
         held = self._acquiring()
         if held is not None and held.name:
@@ -1557,6 +1601,7 @@ class Library:
                     running=held.name,
                     chunk=[0, 0, running.top, running.stack.channel_index, 0],
                 )
+                self._mark_newest(stack_place(running.stack), depth)
                 return
         newest: tuple[float, Tile] | None = None
         for dataset in self.datasets:
@@ -1570,11 +1615,16 @@ class Library:
             where = _newest_plane(newest[1])
             if where is not None:
                 self.viewer.look_at_newest(**where)
+                self._mark_newest(store_place(newest[1].store), where["z"])
                 return
         # Between two stacks of a run the view stays where it is, and a run counts
         # as going on: only when nothing is fed or written any more is it over.
         if held is None and not any(self._is_live(dataset, now) for dataset in self.datasets):
             self.viewer.look_at_newest()
+            self._mark_newest(None)
+        elif held is not None and not held.name:
+            # The run goes on, but the operator has taken it off the picture.
+            self._mark_newest(None)
 
 
 _TILE_NUMBER = re.compile(r"Tile(\d+)")
@@ -1588,6 +1638,14 @@ def position_name(path: Path) -> str:
         return in_a_file
     found = _TILE_NUMBER.search(path.name)
     return f"Tile {int(found.group(1)) + 1}" if found else plain_name(path)
+
+
+# How the outline of a tile is drawn in the picture, from the state the panel's map
+# gives it. A tile of a run that is not finished yet is "planned": one that waits for
+# its turn ("next"), and also one that has only some of its channels so far ("part"),
+# because the microscope will come back to it. A tile with no state belongs to an
+# acquisition that is over, and is "saved".
+_AID_STATES = {"now": "acquiring", "next": "planned", "part": "planned", "done": "saved"}
 
 
 def _position_order(name: str) -> tuple:

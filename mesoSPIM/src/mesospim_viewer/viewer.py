@@ -64,6 +64,32 @@ logger = logging.getLogger(__name__)
 ROOM_FOR_TIME_POINTS = 64
 
 
+def _span(value) -> list[float]:
+    low, high = value
+    return [float(low), float(high)]
+
+
+def _plain_aids(aids: dict | None) -> dict | None:
+    """The aids as the page is sent them: plain numbers and lists, and None when there
+    is nothing to draw. A tile or a plane without a place in x and y is left out."""
+    if not aids:
+        return None
+    plain: dict = {}
+    box = aids.get("box")
+    if box and all(axis in box for axis in ("x", "y", "z")):
+        plain["box"] = {axis: _span(box[axis]) for axis in ("x", "y", "z")}
+    tiles = []
+    for tile in aids.get("tiles") or ():
+        if "x" in tile and "y" in tile:
+            tiles.append({"x": _span(tile["x"]), "y": _span(tile["y"]), "state": str(tile.get("state", "saved"))})
+    if tiles:
+        plain["tiles"] = tiles
+    newest = aids.get("newest")
+    if newest and all(axis in newest for axis in ("x", "y", "z")):
+        plain["newest"] = {"x": _span(newest["x"]), "y": _span(newest["y"]), "z": float(newest["z"])}
+    return plain or None
+
+
 def _si_factor(unit: str) -> float:
     """From the SI base unit to the unit the API speaks: micrometres and seconds."""
     return 1e6 if unit == "m" else 1.0
@@ -540,12 +566,42 @@ class Viewer:
     def stage(self, fov: dict | None) -> None:
         """Where the microscope's camera looks now: ``{"x": [low, high], "y": [low, high]}``
         in micrometres, the coordinates the acquisitions' positions are given in, or None.
-        The page draws it on the maps of the list as a dashed box named "FOV"."""
+        The page draws it on the maps of the list as a dashed box named "FOV".
+
+        ``fov`` may also say how deep the camera looks, as ``"z"``: one number in
+        micrometres, the depth of the plane that is in focus. The maps are flat and do
+        not use it; it is passed on for what is drawn in the picture itself."""
         self.start()
         assert self._server is not None
         if fov is not None:
+            depth = fov.get("z")
             fov = {axis: [float(fov[axis][0]), float(fov[axis][1])] for axis in ("x", "y")}
+            if depth is not None:
+                fov["z"] = float(depth)
         self._server.scene.move_stage(fov)
+
+    def aids(self, aids: dict | None) -> None:
+        """The orientation aids: a box and outlines drawn in the picture, in the same
+        space as the data, so that they turn and zoom with it. They show the operator
+        where things are. None, or a dictionary with nothing in it, draws none.
+
+        Everything is in micrometres, in the coordinates the acquisitions' positions
+        are given in:
+
+        - ``"box"``: the box around the whole, as ``{"x": [low, high], "y": [low, high],
+          "z": [low, high]}``;
+        - ``"tiles"``: one outline for each tile, drawn on the floor of the box (its
+          deepest plane). Each is ``{"x": [low, high], "y": [low, high], "state": ...}``,
+          where the state is ``"planned"`` for a tile that is still to be acquired,
+          ``"acquiring"`` for the one the microscope is working on, or ``"saved"``;
+        - ``"newest"``: the outline of the newest plane of a run, at its own depth, as
+          ``{"x": [low, high], "y": [low, high], "z": depth}``.
+
+        The page keeps them up to date in place. Nothing of the picture is loaded
+        again when they change."""
+        self.start()
+        assert self._server is not None
+        self._server.scene.set_aids(_plain_aids(aids))
 
     def unfold(self, name: str) -> None:
         """Select an entry of the panel's list and unfold its map, as a click on its arrow does."""

@@ -411,22 +411,29 @@ def table_plan(core, rows, frame_shape, selected_rows=()) -> tuple[tuple, tuple]
 
 def field_of_view(cfg, state, frame_shape) -> dict | None:
     """Where the camera looks now, in the micrometres the tiles are drawn in: x and y,
-    each from low to high, or None when the stage position or the zoom is unknown.
+    each from low to high, and z, the depth of the plane in focus. None when the stage
+    position or the zoom is unknown.
 
     It is the place a stack started here would have: the stage position with the
     configuration's flipped axes (``stack_origin_um``), and as wide as a frame at the
-    zoom that is set.
+    zoom that is set. The depth is the stage's z, as the first plane of that stack
+    would have it. Where the stage does not say its z, the depth is left out.
     """
     try:
         position = state['position']
         pixel = float(cfg.pixelsize[state['zoom']])
-        _, y, x = stack_origin_um({'x_pos': position['x_pos'], 'y_pos': position['y_pos'], 'z_start': 0}, cfg)
+        z, y, x = stack_origin_um(
+            {'x_pos': position['x_pos'], 'y_pos': position['y_pos'], 'z_start': position.get('z_pos', 0)}, cfg
+        )
     except Exception:
         return None
-    return {
+    fov = {
         'x': [round(x, 6), round(x + int(frame_shape[1]) * pixel, 6)],
         'y': [round(y, 6), round(y + int(frame_shape[0]) * pixel, 6)],
     }
+    if 'z_pos' in position:
+        fov['z'] = round(z, 6)
+    return fov
 
 
 # How often the map of the acquisition table and the camera's place on it are brought up

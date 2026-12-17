@@ -144,6 +144,22 @@ What is on screen
   while the view already shows everything.
 * **Under the pointer**: the position in micrometres and the value of each
   channel, beside the channel's colour, in the top right corner.
+* **A box and outlines** in the picture, to show where you are. They turn and
+  zoom with the data.
+
+  * A thin box is drawn around everything that is shown. During a run it
+    already takes in the tiles that are still to come, so you see how large
+    the acquisition will be.
+  * Every tile has an outline. In 3D the outlines lie on the floor of the box,
+    which is its deepest plane. A saved tile is light grey and the tile being
+    acquired is blue. A tile that is still to be acquired is dashed in 2D and
+    dim in 3D, because the 3D view cannot draw dashed lines.
+  * During a run, in 3D, a second blue outline marks the newest plane at its
+    own depth. It moves down through the tile as the planes arrive.
+
+  An acquisition that you hide with its eye loses its outlines too. The
+  acquisition table is not outlined in the picture; its tiles are on its map
+  in the panel.
 * **Panel** on the right, foldable:
 
   * In its head, two small buttons. **Open…** adds a saved acquisition, and
@@ -570,6 +586,17 @@ windows, or need a real Stop, and a script outside mesoSPIM cannot do them:
     must start and be saved as before. Then choose a folder whose path is about
     220 characters long and start the run again: mesoSPIM must refuse it before
     anything is acquired, with a message that names the folder.
+18. **The box and the outlines.** Run a grid of two by two tiles and watch in
+    3D. A thin box should surround all four tiles from the first plane on. On
+    its floor, the tile being acquired should be outlined in blue, the tiles
+    still to come dim, and the finished ones light grey. A second blue outline
+    should move down through the tile with the planes. Turn and zoom the
+    picture: the box and outlines must move with the data, and the picture
+    must stay as smooth as it is without them. Switch to 2D: the same tiles
+    are outlined there, the ones still to come with dashed lines. (The
+    window's browser is an older one than the tests usually run in, and the
+    automatic tests draw 3D without a graphics card, so how it looks and moves
+    is worth seeing once on the real PC.)
 
 If something is wrong
 ---------------------

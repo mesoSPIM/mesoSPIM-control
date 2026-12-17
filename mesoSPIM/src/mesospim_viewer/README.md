@@ -61,6 +61,19 @@ again after every tile that lands. After that it is theirs, and a *Fit* button
 appears beside the 2D/3D switch. The two are independent: zooming into the
 tile being acquired does not stop the planes from coming.
 
+**A box and outlines to find one's way.** A volume on a black ground gives the
+eye little to hold on to. So the picture carries a thin box around everything
+shown, the outline of every tile, and during a run a blue outline around the
+newest plane. `Library` works them out from the same positions the panel's map
+is drawn from, and `Viewer.aids` hands them to the page. In 3D the engine draws
+them as one annotation layer, in the space of the data, so that they turn and
+zoom with it; the tile outlines lie on the floor of the box. That layer is the
+page's own (`aids.js`): it is made once and then only its lines change, it is
+not one of Python's layers, and the panel does not list it. In 2D the same
+aids are flat outlines over the picture (`tilemap.js`), where a tile that is
+still to be acquired can be dashed. The engine cannot draw dashed lines, so in
+3D such a tile is dim instead.
+
 **Contrast that sets itself.** A channel whose contrast nobody has set -- not
 the store, not the operator -- is on *Auto*: its window follows the histogram
 of what is on screen, from the camera's background to just under the brightest
@@ -376,6 +389,8 @@ Viewer.landed / running_landed    --->      events: files that landed; exactly t
 Viewer.look_at_newest             --->      where the newest plane is (camera.js)
 Viewer.look_at / fit              --->      camera, applied once the sources settled
 Viewer.offer                      --->      the panel's list of acquisitions
+Viewer.stage / aids               --->      where the camera looks (the maps), and the box and
+                                            outlines in the picture (aids.js, tilemap.js)
 Viewer.say                        --->      a message on the picture
 Viewer.position, on_view          <---    POST /api/view   (camera, debounced)
 Viewer.on_pick                    <---    POST /api/pick   (a double-click)
@@ -397,7 +412,8 @@ Python:
   byte ranges and ETags (sharded zarr v3 needs ranges), stacks held in memory,
   and the scene. The scene is state with a version; files that landed are
   events in a short numbered log; where the newest plane is travels beside
-  both, so a new plane costs a few bytes.
+  both, so a new plane costs a few bytes. So do the camera's place and the
+  orientation aids.
 - `viewer.py` is the API.
 - `memory.py` suggests how much image data the page may keep at hand, from
   the computer's memory and from the graphics card the page says it draws on.
@@ -428,7 +444,9 @@ The page:
 - `tilemap.js` is the map of an acquisition's tiles in the panel, the boxes
   drawn around a tile on the picture, and what the operator points at and
   clicks in the picture. `camera.js` converts between the picture's pixels and
-  micrometres for it.
+  micrometres for it. It also draws the orientation aids over the flat view.
+- `aids.js` draws the orientation aids in the volume view: one annotation
+  layer of the engine, kept up to date in place.
 
 Positions and picks are spoken in **micrometres** (seconds for `t`) by axis
 name, whatever unit a store was written in.

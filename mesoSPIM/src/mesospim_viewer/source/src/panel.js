@@ -27,7 +27,8 @@ import { WatchableVisibilityPriority } from "neuroglancer/unstable/visibility_pr
 import { SidePanel } from "neuroglancer/unstable/ui/side_panel.js";
 import { TrackableSidePanelLocation } from "neuroglancer/unstable/ui/side_panel_location.js";
 import { frameBounds, framing, layoutOf, setLayout, volumeDrawing } from "./camera.js";
-import { stateWords, tileMapper, tileOutlines, watchPicture } from "./tilemap.js";
+import { aidOutlines, stateWords, tileMapper, tileOutlines, watchPicture } from "./tilemap.js";
+import { isAids } from "./aids.js";
 import { about, onLayersChanged, timePoints } from "./layers.js";
 import { atRest, onAutoChanged, onRest } from "./contrast.js";
 import "./panel.css";
@@ -1319,13 +1320,15 @@ export function mountPanel(viewer, { fit, live, framing, following, acquiring, p
   // The boxes around the tile pointed at and the tile selected, and what the operator
   // points at and clicks in the picture, told to the list of acquisitions.
   const outlines = tileOutlines(viewer, overlay);
+  // The frame around everything shown and the outline of every tile, in the flat view.
+  const aids = aidOutlines(viewer, overlay);
   parts.acquisitions.onOutline = (kind, what) => outlines.set(kind, what);
   watchPicture(viewer, stage, {
     tileAt: parts.acquisitions.tileAt,
     hover: parts.acquisitions.pointInPicture,
     pick: parts.acquisitions.pickInPicture,
   });
-  const countLayers = () => empty.setLayers(viewer.layerManager.managedLayers.length);
+  const countLayers = () => empty.setLayers(viewer.layerManager.managedLayers.filter((managed) => !isAids(managed)).length);
   viewer.layerManager.layersChanged.add(countLayers);
   countLayers();
 
@@ -1352,6 +1355,7 @@ export function mountPanel(viewer, { fit, live, framing, following, acquiring, p
     },
     setStage(stage) {
       parts.acquisitions.setStage(stage);
+      aids.set(stage?.aids ?? null);
     },
     setUi(ui) {
       parts.load.setUi(ui);

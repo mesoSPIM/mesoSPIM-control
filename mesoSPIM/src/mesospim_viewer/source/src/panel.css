@@ -399,6 +399,18 @@ p.positions.hint { padding: 8px 10px; }
 .tile-outline .name[hidden] { display: none; }
 .tile-outline.picked .name { color: #9cc7ff; }
 
+/* The orientation aids over the flat view: a thin frame around everything shown, and the
+   outline of every tile. A tile still to be acquired is dashed, the one being acquired is
+   blue, a saved one is light grey. They lie under the boxes above and take no clicks. */
+.stage-overlay > .aid-outlines { position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 1; overflow: hidden; pointer-events: none; }
+.stage-overlay > .aid-outlines[hidden] { display: none; }
+.aid-outline { position: absolute; box-sizing: border-box; pointer-events: none; }
+.aid-outline[hidden] { display: none; }
+.aid-outline.whole { border: 1px solid rgba(110, 118, 129, 0.7); }
+.aid-outline.planned { border: 1px dashed rgba(139, 149, 163, 0.85); }
+.aid-outline.saved { border: 1px solid rgba(201, 209, 217, 0.55); }
+.aid-outline.acquiring { border: 2px solid var(--accent); }
+
 .bottom-bar {
   align-self: stretch;
   display: flex; flex-direction: column;

@@ -22,6 +22,11 @@
  * "selected". Neither is told apart by colour alone: the operator may not see it.
  * The map grows to take the camera's box in when it lies beside the tiles.
  *
+ * The picture itself carries the orientation aids in the flat view: a thin frame
+ * around everything shown and the outline of every tile, dashed while the tile is
+ * still to be acquired and blue while the microscope is working on it. Python says
+ * where they lie. In the volume view the engine draws the same aids (aids.js).
+ *
  * Nothing here knows about acquisitions as such. The panel (panel.js) hands
  * over the positions and is told what was pointed at or clicked.
  *
@@ -321,6 +326,82 @@ export function tileOutlines(viewer, overlay) {
   return {
     set(kind, what) {
       kinds[kind].what = what;
+      later();
+    },
+  };
+}
+
+/**
+ * The orientation aids over the flat view: a thin frame around everything shown
+ * and the outline of each tile, as Python gives them (`Viewer.aids`, in
+ * micrometres). They follow the picture as it is moved and zoomed. A tile that
+ * is still to be acquired is dashed, the one being acquired is blue, and a saved
+ * one is light grey.
+ *
+ * In the volume view there are none here: the engine draws them in the space of
+ * the data (aids.js), so that they turn with it.
+ */
+export function aidOutlines(viewer, overlay) {
+  const layer = document.createElement("div");
+  layer.className = "aid-outlines";
+  overlay.insertBefore(layer, overlay.firstChild);
+  let boxes = []; // each { um: { x, y }, kind }
+  let told = "[]"; // ...as text, to tell a change
+  const made = []; // the elements, kept and used again
+  let pending = 0;
+  const place = () => {
+    pending = 0;
+    // Where one micrometre lies on the screen says where all of them lie.
+    const unit = boxes.length ? boxOnScreen(viewer, { x: [0, 1], y: [0, 1] }) : null;
+    layer.hidden = unit === null;
+    if (unit === null) return;
+    const frame = overlay.getBoundingClientRect();
+    boxes.forEach((box, at) => {
+      if (!made[at]) {
+        made[at] = document.createElement("div");
+        layer.appendChild(made[at]);
+      }
+      const node = made[at];
+      const left = unit.left + box.um.x[0] * unit.width - frame.left;
+      const top = unit.top + box.um.y[0] * unit.height - frame.top;
+      const width = (box.um.x[1] - box.um.x[0]) * unit.width;
+      const height = (box.um.y[1] - box.um.y[0]) * unit.height;
+      // Too small to be seen as a box, or off the picture altogether: not drawn.
+      const off = width < 4 || height < 4 || left > frame.width || top > frame.height || left + width < 0 || top + height < 0;
+      node.hidden = off;
+      if (off) return;
+      node.className = `aid-outline ${box.kind}`;
+      node.style.left = `${left}px`;
+      node.style.top = `${top}px`;
+      node.style.width = `${width}px`;
+      node.style.height = `${height}px`;
+    });
+    for (let at = boxes.length; at < made.length; ++at) made[at].hidden = true;
+  };
+  const later = () => {
+    if (!pending) pending = requestAnimationFrame(place);
+  };
+  viewer.navigationState.changed.add(later);
+  viewer.layout.changed.add(later);
+  window.addEventListener("resize", later);
+  return {
+    /** What Python says is to be drawn, or null for nothing. */
+    set(aids) {
+      const next = [];
+      if (isPlace(aids?.box)) next.push({ um: aids.box, kind: "whole" });
+      // In this order, so that where two tiles share an edge the more telling line is on top.
+      for (const state of ["planned", "saved", "acquiring"]) {
+        for (const tile of aids?.tiles ?? []) {
+          const kind = ["planned", "acquiring"].includes(tile.state) ? tile.state : "saved";
+          if (kind === state && isPlace(tile)) next.push({ um: tile, kind });
+        }
+      }
+      // The newest plane of a run moves a few times a second and is not drawn here:
+      // nothing is placed again unless a frame or an outline has changed.
+      const text = JSON.stringify(next);
+      if (text === told) return;
+      told = text;
+      boxes = next;
       later();
     },
   };

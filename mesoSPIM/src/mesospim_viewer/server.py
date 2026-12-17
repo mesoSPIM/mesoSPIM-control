@@ -51,8 +51,10 @@ class Scene:
     Where the live view should be looking (``follow``) is state too, but it
     moves with every plane, so it travels beside the scene rather than in it:
     a new plane then costs a few bytes, not the whole scene again. So does where
-    the microscope's camera looks (``stage``), which moves with the stage, and the
-    wish to unfold an entry of the list (View > Tile Overview).
+    the microscope's camera looks (``stage``), which moves with the stage, the
+    wish to unfold an entry of the list (View > Tile Overview), and the box and
+    outlines drawn in the picture to show where things are (``aids``), which move
+    with every plane of a run.
     """
 
     def __init__(self) -> None:
@@ -70,9 +72,11 @@ class Scene:
         self.notice: dict = {"text": "", "count": 0}
         # Where a live view should be looking, and how often that has moved.
         self.follow: dict = {"count": 0}
-        # Where the camera looks (``fov``: x and y in micrometres, or None), and which
-        # entry of the list the page is asked to unfold (``unfold``: name and count).
-        self.stage: dict = {"count": 0, "fov": None, "unfold": {"name": None, "count": 0}}
+        # Where the camera looks (``fov``: x and y in micrometres, with the depth z when
+        # it is known, or None), which entry of the list the page is asked to unfold
+        # (``unfold``: name and count), and the box and outlines drawn in the picture
+        # (``aids``, see Viewer.aids; None for none).
+        self.stage: dict = {"count": 0, "fov": None, "unfold": {"name": None, "count": 0}, "aids": None}
         self.sequence = 0
         self._events: deque[tuple[int, dict]] = deque(maxlen=EVENT_LOG)
 
@@ -133,6 +137,15 @@ class Scene:
             if fov == self.stage["fov"]:
                 return
             self.stage = {**self.stage, "fov": fov, "count": self.stage["count"] + 1}
+            self._changed.notify_all()
+
+    def set_aids(self, aids: dict | None) -> None:
+        """The box and outlines drawn in the picture, or None for none. They travel with
+        the camera's place, beside the scene: a new plane then costs a few bytes."""
+        with self._changed:
+            if aids == self.stage["aids"]:
+                return
+            self.stage = {**self.stage, "aids": aids, "count": self.stage["count"] + 1}
             self._changed.notify_all()
 
     def unfold(self, name: str) -> None:

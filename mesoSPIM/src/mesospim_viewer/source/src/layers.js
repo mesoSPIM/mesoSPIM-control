@@ -21,6 +21,7 @@
  */
 import { makeLayer, deleteLayer } from "neuroglancer/unstable/layer/index.js";
 import { layerDataSourceSpecificationFromJson } from "neuroglancer/unstable/layer/layer_data_source.js";
+import { isAids } from "./aids.js";
 import { forgetOverview, reflectOverview, reflectTimes } from "./overview.js";
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -236,14 +237,15 @@ export function applyLayers(viewer, specs, between) {
   const wanted = new Set(specs.map((spec) => spec.name));
   let changed = false;
   for (const managed of [...manager.managedLayers]) {
-    if (wanted.has(managed.name)) continue;
+    // The box and outlines in the picture are the page's own layer (aids.js), not Python's.
+    if (wanted.has(managed.name) || isAids(managed)) continue;
     remember(managed);
     deleteLayer(managed);
     held.delete(managed.name);
     forgetOverview(managed.name);
     changed = true;
   }
-  between?.(manager.managedLayers.length);
+  between?.(manager.managedLayers.filter((managed) => !isAids(managed)).length);
   specs.forEach((spec, index) => {
     let managed = manager.getLayerByName(spec.name);
     const entry = held.get(spec.name);

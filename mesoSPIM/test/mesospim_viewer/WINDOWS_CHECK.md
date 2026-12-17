@@ -53,6 +53,10 @@ short, do these first.
   frame times in the rehearsal's report.
 - **A run saved as TIFF and one as HDF5**, opened in the viewer: do
   neighbouring tiles lie where they should?
+- **The box and the outlines in 3D** (check 18). They were built and tested
+  in a current browser that draws 3D without a graphics card. On the PC, see
+  that they are there in the real window, that the blue outline follows the
+  tile being acquired, and that turning the picture stays smooth.
 
 ## A prompt for a Claude Code session on the microscope PC
 

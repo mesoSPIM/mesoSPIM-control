@@ -53,6 +53,7 @@ import { autoStep, isAuto, operatorMoved, setAuto, watchContrast } from "./contr
 import { landed, landedAnywhere } from "./engine/landed.js";
 import { applyLayers, timePoints, watchRetiring } from "./layers.js";
 import { overviewRules, watchOverviews } from "./overview.js";
+import { orientationAids } from "./aids.js";
 import { mountPanel } from "./panel.js";
 import "./page.css";
 
@@ -304,7 +305,7 @@ const acquisitionsOf = (layers) => new Set(layers.map((layer) => layer._acquisit
 
 // -- keeping up with Python ----------------------------------------------------
 
-function applyScene(viewer, answer, seen) {
+function applyScene(viewer, answer, seen, aids) {
   const state = answer.state ?? {};
   viewer.panel?.setUi(answer.ui ?? {});
   viewer.panel?.setAcquisitions(answer.acquisitions ?? []);
@@ -317,6 +318,9 @@ function applyScene(viewer, answer, seen) {
   }
   framing.busy += 1;
   applyLayers(viewer, state.layers ?? [], (left) => {
+    // With no picture left, the box and outlines go too: whatever comes next brings
+    // axes of its own, and they are drawn again against those.
+    if (left === 0) aids.drop();
     if (left === 0 && (state.layers ?? []).length > 0) {
       // Nothing of the old picture stays: the engine's space is empty now, and
       // the new picture gets a fresh one, with the view in its middle and
@@ -327,6 +331,7 @@ function applyScene(viewer, answer, seen) {
     }
     setDimensions(viewer, state.dimensions);
   });
+  aids.sync();
   const camera = answer.cameraVersion !== seen.cameraVersion ? answer.camera ?? {} : null;
   seen.cameraVersion = answer.cameraVersion;
   // A fit Python asked for is kept until it can be done: the sources it is
@@ -361,13 +366,13 @@ function applyScene(viewer, answer, seen) {
   });
 }
 
-async function follow(viewer, first) {
+async function follow(viewer, first, aids) {
   const held = { version: -1, sequence: -1, follow: -1, stage: 0 };
   const seen = { cameraVersion: first?.cameraVersion ?? 0, shown: new Set(), turn: 0, layout: null, fit: false, fresh: false };
   let answer = first;
   for (;;) {
     if (answer) {
-      if (answer.state && answer.version !== held.version) applyScene(viewer, answer, seen);
+      if (answer.state && answer.version !== held.version) applyScene(viewer, answer, seen, aids);
       held.version = answer.version;
       // A page that fell behind the log of events reads again whatever it found missing.
       if (answer.resync) landedAnywhere(viewer);
@@ -380,10 +385,13 @@ async function follow(viewer, first) {
         held.follow = count;
         setNewest(viewer, answer.follow);
       }
-      // Where the microscope's camera looks, beside the scene: drawn on the maps.
+      // Where the microscope's camera looks, beside the scene: drawn on the maps. With
+      // it come the box and outlines drawn in the picture: by the engine in the
+      // volume view (aids.js), and over the flat view by the panel (tilemap.js).
       if (answer.stage && answer.stage.count !== held.stage) {
         held.stage = answer.stage.count;
         viewer.panel?.setStage?.(answer.stage);
+        aids.set(answer.stage.aids ?? null);
       }
     }
     try {
@@ -418,6 +426,7 @@ async function main() {
     });
   }
   bindReports(viewer);
+  const aids = orientationAids(viewer);
   watchOperator(viewer);
   watchRetiring(viewer);
   watchOverviews(viewer);
@@ -461,7 +470,7 @@ async function main() {
     live: () => followAgain(viewer),
     layout: () => layoutOf(viewer),
   };
-  await follow(viewer, first);
+  await follow(viewer, first, aids);
 }
 
 main();

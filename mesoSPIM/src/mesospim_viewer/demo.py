@@ -437,6 +437,19 @@ def acquire(
     zarr.open_group(str(folder), mode="a", zarr_format=3)
     rows, columns = tiles
     step = size * voxel_um[2] * 0.9  # a tenth of overlap
+    # Where every tile of the run lies, as mesoSPIM-control says it from its acquisition
+    # table with each stack: the viewer can then outline the tiles that are still to come.
+    places = tuple(
+        (
+            f"Tile {tile + 1}",
+            (
+                (tile % columns) * step, (tile % columns) * step + size * voxel_um[2],
+                (tile // columns) * step, (tile // columns) * step + size * voxel_um[1],
+                0.0, planes * voxel_um[0],
+            ),
+        )
+        for tile in range(rows * columns)
+    )
     for tile in range(rows * columns):
         row, column = divmod(tile, columns)
         origin = (0.0, row * step, column * step)
@@ -476,6 +489,7 @@ def acquire(
                         origin_um=origin,
                         tile=f"Tile {tile + 1}",
                         tiles=rows * columns,
+                        places=places,
                         folder=folder,
                         store=store,
                     )
