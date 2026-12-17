@@ -909,6 +909,31 @@ def test_a_run_being_acquired_offers_its_positions_done_acquiring_and_next(libra
     assert offered(library.viewer)["run"]["channels"] == ["488", "561"]
 
 
+def test_a_tile_stays_acquired_once_its_copy_in_memory_is_let_go(library, tmp_path):
+    """A finished stack is handed over to the tile on disk, and its copy in memory is let go
+    a little later. The tile is acquired all the same: on the map it must not fall back to
+    "next" while the run goes on with other tiles."""
+    library.watch(tmp_path)
+    view = library.viewer
+    for channel in ("488", "561"):
+        library.begin_stack(a_stack(tmp_path, tile=0, channel=channel, channels=("488", "561")))
+        feed(library, range(20))
+        library.end_stack()
+    tile = Slabs(an_acquisition(tmp_path, "run") / TILE.format(0), planes=20, slab=8)
+    for channel in range(2):
+        for slab in range(3):
+            tile.write(slab, c=channel)
+    library.begin_stack(a_stack(tmp_path, tile=1))
+    feed(library, range(5))
+    states = lambda: [(p["name"], p["state"]) for p in offered(view)["run"]["positions"]]
+    assert states() == [("Tile 1", "done"), ("Tile 2", "now")]
+    look(library, SETTLE_S + 1)
+    look(library, SETTLE_S)
+    look(library, HAND_OVER_S)
+    assert running_stacks(view) == ["running-3"], "the first tile's copies in memory are let go"
+    assert states() == [("Tile 1", "done"), ("Tile 2", "now")]
+
+
 def test_a_tile_with_some_of_its_channels_acquired_says_how_many(library):
     """An acquisition list may go laser by laser: every tile in 488 first, then every tile in 561."""
     library.begin_stack(a_stack(name="run", tile=0))

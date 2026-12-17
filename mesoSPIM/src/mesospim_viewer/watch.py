@@ -329,6 +329,11 @@ class Dataset:
     running: Stack | None = None  # the stack the microscope is acquiring into it now
     in_run: bool = False  # the microscope is running it: between its stacks too
     over: bool = False  # the microscope said its run is finished
+    # Of the run going on: for each tile, its newest time point and the channels whose
+    # stack the microscope has finished there. It is kept here, apart from ``held``,
+    # because a finished stack's copy in memory is let go once the tile on disk has
+    # taken its place, and the tile is acquired all the same.
+    finished: dict[str, tuple[int, set[str]]] = field(default_factory=dict)
     # For a run not saved in a form the viewer reads (path None): the name the microscope
     # gave it (Stack.acquisition). Its stacks find it by this, not by ``name``, which may
     # have been numbered ('Liver (2)') to keep it apart from an entry of the same name.
@@ -1058,6 +1063,7 @@ class Library:
                     other.in_run = False
                     other.over = True
                 dataset.in_run = True
+                dataset.finished = {}
                 dataset.hidden = any(other.hidden for other in before)
                 self._show_newest(dataset)
                 self._sort()
@@ -1151,6 +1157,13 @@ class Library:
                 for held in dataset.held:
                     if held.ended is None:
                         held.ended = now
+                        stack = held.running.stack
+                        point, channels = dataset.finished.get(stack.tile, (stack.time_point, set()))
+                        if stack.time_point > point:
+                            point, channels = stack.time_point, set()
+                        if stack.time_point == point:
+                            channels.add(stack.channel)
+                        dataset.finished[stack.tile] = (point, channels)
                         files = held.running.finish()
                         if held.name:
                             self.viewer.running_landed(held.name, files)
@@ -1427,7 +1440,11 @@ class Library:
                 found.setdefault(stack.tile, {}).setdefault("um", stack_place(stack))
         if dataset.in_run:
             # Of each tile, the channels whose stack the microscope has finished, at its newest time point.
-            finished: dict[str, tuple[int, set[str]]] = {}
+            # What the run has finished so far is remembered with the dataset; the stacks
+            # still held in memory add the one being acquired, and a newer time point.
+            finished: dict[str, tuple[int, set[str]]] = {
+                tile: (point, set(channels)) for tile, (point, channels) in dataset.finished.items()
+            }
             for held in dataset.held:
                 stack = held.running.stack
                 point, channels = finished.get(stack.tile, (stack.time_point, set()))
