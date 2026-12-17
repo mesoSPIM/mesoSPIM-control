@@ -76,7 +76,7 @@ def events(view) -> list[dict]:
 
 def landed(view, store: str = "data/") -> list[tuple[str, list[str] | None]]:
     """The files named to the page as landed, as (store, files), oldest first:
-    of the stores on disk, or with ``store="live/"`` of the stacks in memory."""
+    of the stores on disk, or with ``store="running/"`` of the stacks in memory."""
     return [
         (event["store"], event.get("files"))
         for event in events(view)

@@ -429,7 +429,7 @@ def acquire(
         plan_levels,
     )
 
-    from .live import Stack
+    from .running import Stack
     from .state import WAVELENGTH_COLOURS
 
     root.mkdir(parents=True, exist_ok=True)

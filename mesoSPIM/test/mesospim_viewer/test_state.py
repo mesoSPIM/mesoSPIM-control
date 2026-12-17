@@ -21,7 +21,7 @@ from mesoSPIM.src.mesospim_viewer import (
     Channel,
     Layer,
     Placement,
-    PreviewStack,
+    RunningStack,
     Stack,
     channel_shader,
     engine_state,
@@ -29,7 +29,7 @@ from mesoSPIM.src.mesospim_viewer import (
     source_json,
     state_json,
 )
-from mesoSPIM.src.mesospim_viewer.state import SHADER, Preview, channel_controls, default_colour, dimensions
+from mesoSPIM.src.mesospim_viewer.state import SHADER, Running, channel_controls, default_colour, dimensions
 
 from .stores import GROUND, Slabs, land, one_store_per_channel, an_acquisition, scale_values, take_chunks, write_store
 from .tools import get, status
@@ -427,10 +427,10 @@ def test_the_dimensions_are_the_finest_voxel_size_shown(viewers, tiles, tmp_path
     assert "t" not in view.scene["dimensions"], "no store with a time axis is left"
 
 
-def test_the_dimensions_take_in_a_preview(viewers):
+def test_the_dimensions_take_in_a_running_stack(viewers):
     layer = Layer(
         name="run",
-        previews=[Preview(id="live-1", url="live/live-1/|zarr2:", channel=Channel("488"), voxel_um=(2.0, 0.5, 0.5))],
+        running=[Running(id="running-1", url="running/running-1/|zarr2:", channel=Channel("488"), voxel_um=(2.0, 0.5, 0.5))],
     )
     assert dimensions([layer]) == {
         "x": [pytest.approx(0.5e-6), "m"],
@@ -453,75 +453,75 @@ def test_a_source_is_an_address_and_a_transform_only_when_shifted(tiles):
 # -- stacks shown from memory ----------------------------------------------------------------
 
 
-def test_a_preview_joins_its_channels_layer_at_the_stores_channel_index(viewers, tiles):
+def test_a_running_stack_joins_its_channels_layer_at_the_stores_channel_index(viewers, tiles):
     view = viewers()
     view.add(tiles[0], layer="run")
-    name = view.add_preview("run", PreviewStack(a_stack(channel="561")), Channel("561"))
-    assert name == "live-1"
+    name = view.add_running("run", RunningStack(a_stack(channel="561")), Channel("561"))
+    assert name == "running-1"
     green, magenta = view.scene["layers"]
     assert green["_sources"] == ["store-0"] and len(green["source"]) == 1
-    assert magenta["_sources"] == ["store-0", "live-1"]
-    assert magenta["source"][1] == {"url": f"{view.url}live/live-1/|zarr2:"}
+    assert magenta["_sources"] == ["store-0", "running-1"]
+    assert magenta["source"][1] == {"url": f"{view.url}running/running-1/|zarr2:"}
     assert (green["localPosition"], magenta["localPosition"]) == ([0], [1])
-    assert status(view.url + "live/live-1/.zattrs") == 200
+    assert status(view.url + "running/running-1/.zattrs") == 200
 
 
-def test_a_preview_alone_makes_its_layer_and_pins_its_own_channel_index(viewers):
+def test_a_running_stack_alone_makes_its_layer_and_pins_its_own_channel_index(viewers):
     view = viewers()
-    view.add_preview("run", PreviewStack(a_stack(channel="561")), Channel("561", "#ff33ff"))
+    view.add_running("run", RunningStack(a_stack(channel="561")), Channel("561", "#ff33ff"))
     (layer,) = view.scene["layers"]
-    assert layer["name"] == "run · 561" and layer["_sources"] == ["live-1"]
-    assert layer["localPosition"] == [1], "the second channel of the preview's own store"
+    assert layer["name"] == "run · 561" and layer["_sources"] == ["running-1"]
+    assert layer["localPosition"] == [1], "the second channel of the running stack's own store"
     assert layer["shaderControls"] == {"color": "#ff33ff"} and layer["_auto"] is True
     assert view.scene["dimensions"]["z"] == [pytest.approx(5e-6), "m"]
     # The next channel of the run: a layer of its own, beside the first.
-    view.add_preview("run", PreviewStack(a_stack(channel="488")), Channel("488"))
+    view.add_running("run", RunningStack(a_stack(channel="488")), Channel("488"))
     assert [(layer["name"], layer["localPosition"]) for layer in view.scene["layers"]] == [
         ("run · 561", [1]),
         ("run · 488", [0]),
     ]
 
 
-def test_a_preview_over_stores_without_a_channel_axis_is_read_at_its_index(viewers, tmp_path):
+def test_a_running_stack_over_stores_without_a_channel_axis_is_read_at_its_index(viewers, tmp_path):
     acquisition = an_acquisition(tmp_path, "run")
     one_store_per_channel(acquisition)
     view = viewers()
     for path in sorted(acquisition.glob("*.ome.zarr")):
         view.add(path, layer="run", channel=read_store(path).channels[0])
-    view.add_preview("run", PreviewStack(a_stack(channel="561")), Channel("561"))
+    view.add_running("run", RunningStack(a_stack(channel="561")), Channel("561"))
     green, magenta = view.scene["layers"]
     assert "localPosition" not in green
-    assert magenta["localPosition"] == [1] and magenta["_sources"][-1] == "live-1"
+    assert magenta["localPosition"] == [1] and magenta["_sources"][-1] == "running-1"
 
 
-def test_a_preview_is_retired_and_then_removed(viewers, tiles):
+def test_a_running_stack_is_retired_and_then_removed(viewers, tiles):
     view = viewers()
     view.add(tiles[0], layer="run")
-    name = view.add_preview("run", PreviewStack(a_stack()), Channel("488"))
+    name = view.add_running("run", RunningStack(a_stack()), Channel("488"))
     assert view.scene["layers"][0]["_retiring"] == []
-    view.retire_preview(name)
+    view.retire_running(name)
     assert view.scene["layers"][0]["_retiring"] == [name]
     assert view.scene["layers"][0]["_sources"] == ["store-0", name], "still shown while the tile takes over"
     published = version(view)
-    view.retire_preview(name)
+    view.retire_running(name)
     assert version(view) == published
-    assert view.remove_preview(name) is True and view.remove_preview(name) is False
+    assert view.remove_running(name) is True and view.remove_running(name) is False
     assert view.scene["layers"][0]["_sources"] == ["store-0"]
-    assert status(view.url + f"live/{name}/.zattrs") == 404, "its memory is let go"
-    # A layer that held nothing but a preview goes with it.
-    alone = view.add_preview("tiffs", PreviewStack(a_stack()), Channel("488"))
+    assert status(view.url + f"running/{name}/.zattrs") == 404, "its memory is let go"
+    # A layer that held nothing but a running stack goes with it.
+    alone = view.add_running("tiffs", RunningStack(a_stack()), Channel("488"))
     assert view.layers == ["run", "tiffs"]
-    view.remove_preview(alone)
+    view.remove_running(alone)
     assert view.layers == ["run"]
 
 
-def test_planes_of_a_preview_are_announced_as_landed_files(viewers):
+def test_planes_of_a_running_stack_are_announced_as_landed_files(viewers):
     view = viewers()
-    preview = PreviewStack(a_stack())
-    name = view.add_preview("run", preview, Channel("488"))
-    view.preview_landed(name, preview.add(0, np.full((32, 32), 500, np.uint16)))
-    view.preview_landed(name, [])
-    assert events(view) == [{"type": "landed", "store": "live/live-1", "files": ["0/0/0/0/0/0"]}]
+    running = RunningStack(a_stack())
+    name = view.add_running("run", running, Channel("488"))
+    view.running_landed(name, running.add(0, np.full((32, 32), 500, np.uint16)))
+    view.running_landed(name, [])
+    assert events(view) == [{"type": "landed", "store": "running/running-1", "files": ["0/0/0/0/0/0"]}]
 
 
 # -- the contrast a channel starts with ----------------------------------------------------------

@@ -7,7 +7,7 @@ layer, and reports the camera back. See README.md beside this file.
 
 from .omezarr import Axis, Channel, NotAStore, NotSupported, Store, read_store
 from .landing import Landing, Progress
-from .live import PreviewStack, Stack
+from .running import RunningStack, Stack
 from .state import LAYOUTS, Layer, Placement, channel_shader, engine_state, source_json, state_json
 from .viewer import PAGE_DIR, Viewer
 from .watch import Acquisition, Acquisitions, Dataset, Library
@@ -27,7 +27,7 @@ __all__ = [
     "Dataset",
     "Landing",
     "Progress",
-    "PreviewStack",
+    "RunningStack",
     "Stack",
     "Acquisition",
     "Acquisitions",

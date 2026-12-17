@@ -31,8 +31,8 @@ SOURCES = "() => window.viewer.layerManager.managedLayers.map(m => m.layer.dataS
 LIVE = "() => ({ following: window.mesospim.following.value, acquiring: window.mesospim.acquiring.value })"
 
 
-def _previews(view) -> list[str]:
-    return sorted({name for layer in view.scene["layers"] for name in layer["_sources"] if name.startswith("live-")})
+def _running_stacks(view) -> list[str]:
+    return sorted({name for layer in view.scene["layers"] for name in layer["_sources"] if name.startswith("running-")})
 
 
 @pytest.mark.parametrize("mode", ["disk", "feed"])
@@ -110,7 +110,7 @@ def _follow_a_run(pages, viewers, tmp_path, mode) -> str:
                     first_data = first_frame[0]
                 elif mode == "disk" and first_slab.exists():
                     first_data = now
-            if named_at is None and landed(view, "data/" if mode == "disk" else "live/"):
+            if named_at is None and landed(view, "data/" if mode == "disk" else "running/"):
                 named_at = now
             if lit_at is None and page.evaluate(PICTURE)["lit"] > 3000:
                 lit_at = now
@@ -125,14 +125,14 @@ def _follow_a_run(pages, viewers, tmp_path, mode) -> str:
 
         # Afterwards: every tile from disk, and nothing from memory any more.
         def settled() -> bool:
-            return page.evaluate(SOURCES) == [TILES] * len(CHANNELS) and not _previews(view)
+            return page.evaluate(SOURCES) == [TILES] * len(CHANNELS) and not _running_stacks(view)
 
         deadline = time.time() + 60
         while not settled() and time.time() < deadline:
             if lit_at is None and page.evaluate(PICTURE)["lit"] > 3000:
                 lit_at = time.time()
             time.sleep(0.5)
-        assert settled(), f"sources {page.evaluate(SOURCES)}, previews left {_previews(view)}"
+        assert settled(), f"sources {page.evaluate(SOURCES)}, running stacks left {_running_stacks(view)}"
         pages.drawn(page, layers=len(CHANNELS), sources=TILES, timeout_s=60)
     finally:
         over.set()
@@ -143,12 +143,12 @@ def _follow_a_run(pages, viewers, tmp_path, mode) -> str:
 
     # The layers the page made when the run appeared are the ones it still has.
     assert pages.layer_objects(page)["made"] == len(CHANNELS), "a layer was rebuilt during the run"
-    assert all(count <= TILES + 1 for seen in sources_seen for count in seen), "at most one preview beside the tiles"
+    assert all(count <= TILES + 1 for seen in sources_seen for count in seen), "at most one running stack beside the tiles"
 
     # The view followed the acquisition.
     assert following and all(following), "the view stopped following on its own"
     if mode == "feed":
-        # The preview takes a few frames a second: the last one it took is near the end.
+        # The running stack takes a few frames a second: the last one it took is near the end.
         assert max(planes) >= PLANES * 0.8, f"the view never reached the newest planes: {sorted(set(planes))}"
         assert len(set(planes)) >= 8, f"plane by plane, as the camera delivered them: {sorted(set(planes))}"
     else:
@@ -159,7 +159,7 @@ def _follow_a_run(pages, viewers, tmp_path, mode) -> str:
         # One store per tile and channel: each channel's layer draws its own store of every tile.
         assert len(layer["_sources"]) == TILES and all(name.startswith("store-") for name in layer["_sources"])
         assert layer["_retiring"] == []
-    assert all(not dataset.previews for dataset in library.datasets), "a preview's memory was not let go"
+    assert all(not dataset.held for dataset in library.datasets), "a running stack's memory was not let go"
     read = pages.chunks_read(page)
     assert any(path.startswith("data/0/") for path in read) and any(path.startswith("data/1/") for path in read)
     assert library.names == ["run"] and library.shown == ["run"]

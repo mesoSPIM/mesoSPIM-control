@@ -449,7 +449,7 @@ def test_the_tiles_of_a_run_the_microscope_feeds_are_left_alone_until_it_writes_
     library.clock.tick()
     library.poll()
     assert any(str(waiting.path.resolve()) in path for path in listed), "watched from the moment it is written"
-    assert status(library.viewer.url + "data/0/" + held[0]) == 404, "and its new stack is held back for its preview"
+    assert status(library.viewer.url + "data/0/" + held[0]) == 404, "and its new stack is held back for its running stack"
 
 
 def test_a_look_that_takes_long_lets_the_microscope_and_the_operator_in_between_tiles(viewers, tmp_path, monkeypatch):

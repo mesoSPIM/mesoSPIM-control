@@ -18,7 +18,7 @@ import time
 import numpy as np
 import pytest
 
-from mesoSPIM.src.mesospim_viewer import Channel, Library, PreviewStack, Stack, read_store
+from mesoSPIM.src.mesospim_viewer import Channel, Library, RunningStack, Stack, read_store
 from mesoSPIM.src.mesospim_viewer.demo import write_tile
 
 from .conftest import CONTRAST, METADATA, PICTURE, WHERE
@@ -654,32 +654,32 @@ def _numbered_frame(z: int, size: int = 64) -> np.ndarray:
     return np.full((size, size), 1000 + 200 * z, np.uint16)
 
 
-def _a_preview(view, planes: int = 12) -> tuple[PreviewStack, str]:
+def _a_running_stack(view, planes: int = 12) -> tuple[RunningStack, str]:
     stack = Stack(
         acquisition="run", channel="488", channels=("488",), planes=planes, frame=(64, 64),
         voxel_um=(5.0, 1.0, 1.0), origin_um=(0.0, 0.0, 0.0),
     )
-    preview = PreviewStack(stack)
-    name = view.add_preview("run", preview, Channel("488", "#ffffff"))
+    running = RunningStack(stack)
+    name = view.add_running("run", running, Channel("488", "#ffffff"))
     view.set_window("run", "488", (0, 5000))
-    return preview, name
+    return running, name
 
 
-def test_a_preview_fed_plane_by_plane_is_drawn_and_never_blinks_between_planes(pages, viewers):
+def test_a_running_stack_fed_plane_by_plane_is_drawn_and_never_blinks_between_planes(pages, viewers):
     """Following a stack as the camera delivers it: each new plane is announced
     with the chunk that holds it, and the view steps there only once that chunk
     can be drawn. Sampled a few times a plane, the middle of the picture always
     shows the plane the view is on: never the black of a plane not loaded yet."""
     view = viewers(ui="simple")
-    preview, name = _a_preview(view)
+    running, name = _a_running_stack(view)
     view.fit()
     page, errors = pages.open(view.start(), width=1100, height=700)
     pages.drawn(page, layers=1)
     made = pages.layer_objects(page)
     seen = []
     for z in range(12):
-        view.preview_landed(name, preview.add(z, _numbered_frame(z)))
-        view.look_at_newest(z=preview.newest_um, t=0.0, preview=name, chunk=[0, 0, z, 0, 0])
+        view.running_landed(name, running.add(z, _numbered_frame(z)))
+        view.look_at_newest(z=running.newest_um, t=0.0, running=name, chunk=[0, 0, z, 0, 0])
         deadline = time.time() + 0.6
         while time.time() < deadline:
             at, value = _plane(page)["z"], page.evaluate(READ_MIDDLE, 5000)
@@ -698,11 +698,11 @@ def test_a_preview_fed_plane_by_plane_is_drawn_and_never_blinks_between_planes(p
     wrong = [(at, value) for at, value in drawn if abs(value - (1000 + 200 * at)) > 60]
     assert wrong == [], f"planes on screen that were not drawn (plane, value): {wrong}"
     assert pages.layer_objects(page) == made
-    assert all(path.startswith(f"live/{name}/") for path in pages.asked(page))
+    assert all(path.startswith(f"running/{name}/") for path in pages.asked(page))
     assert not errors, errors
 
 
-def test_a_finished_stack_is_handed_from_its_preview_to_the_tile_without_a_gap(pages, viewers, tmp_path):
+def test_a_finished_stack_is_handed_from_its_running_stack_to_the_tile_without_a_gap(pages, viewers, tmp_path):
     tile = write_tile(tmp_path / "tile.ome.zarr", origin_um=(0, 0, 0), seed=1)
     view = viewers(ui="simple")
     view.add(tile, layer="run")
@@ -713,34 +713,34 @@ def test_a_finished_stack_is_handed_from_its_preview_to_the_tile_without_a_gap(p
         acquisition="run", channel="488", channels=("488", "561"), planes=24, frame=(160, 160),
         voxel_um=(5.0, 1.0, 1.0), origin_um=(0.0, 0.0, 0.0),
     )
-    preview = PreviewStack(stack)
-    name = view.add_preview("run", preview, Channel("488"))
+    running = RunningStack(stack)
+    name = view.add_running("run", running, Channel("488"))
     for z in range(24):
-        view.preview_landed(name, preview.add(z, np.full((160, 160), 9000, np.uint16)))
+        view.running_landed(name, running.add(z, np.full((160, 160), 9000, np.uint16)))
     view.fit()
     page, errors = pages.open(view.start(), width=1100, height=700)
     pages.drawn(page, layers=2)
     made = pages.layer_objects(page)
     assert page.evaluate(SOURCES) == [2, 1]
-    assert pages.chunks_read(page) and all(path.startswith(f"live/{name}/") for path in pages.chunks_read(page))
+    assert pages.chunks_read(page) and all(path.startswith(f"running/{name}/") for path in pages.chunks_read(page))
     lit = page.evaluate(PICTURE)["lit"]
-    assert lit > 20_000, "the preview is on screen"
+    assert lit > 20_000, "the running stack is on screen"
 
-    # The stack is whole on disk: its files are let through and named, and the preview retired.
+    # The stack is whole on disk: its files are let through and named, and the running stack retired.
     view.guard(tile, None)
     view.landed(tile)
-    view.retire_preview(name)
+    view.retire_running(name)
     samples = []
     deadline = time.time() + 15
     while time.time() < deadline and page.evaluate(SOURCES) != [1, 1]:
         samples.append(page.evaluate(PICTURE)["lit"])
         time.sleep(0.1)
-    assert page.evaluate(SOURCES) == [1, 1], "the page lets the preview go once the tile is drawn"
+    assert page.evaluate(SOURCES) == [1, 1], "the page lets the running stack go once the tile is drawn"
     samples.append(page.evaluate(PICTURE)["lit"])
     assert min(samples) > 5000, f"the stack dropped out of the picture during the hand-over: {samples}"
     assert any(path.startswith("data/0/") for path in pages.chunks_read(page))
-    # Python lets the preview's memory go a while later: nothing changes on screen.
-    view.remove_preview(name)
+    # Python lets the running stack's memory go a while later: nothing changes on screen.
+    view.remove_running(name)
     time.sleep(1.0)
     pages.drawn(page, layers=2, sources=1)
     assert pages.layer_objects(page) == made

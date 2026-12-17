@@ -41,7 +41,7 @@ screen for being the newest; one the operator ticked themselves stays.
 
 **A running acquisition is on screen plane by plane.** mesoSPIM-control hands
 the window the frame its camera window shows, and the stack that is being
-acquired is drawn from those frames, held in memory (`live.py`): the first
+acquired is drawn from those frames, held in memory (`running.py`): the first
 plane is on screen as the camera delivers it, whatever the run is saved as.
 When the stack is complete on disk the tile there takes its place. (What is on
 disk *during* a stack is not a picture yet: the writers save 64 planes at a
@@ -133,7 +133,7 @@ So nothing is rebuilt:
 - **A finished stack is handed over, not swapped.** The tile on disk is kept
   from the page while its stack is shown from memory, so the two are never
   drawn on top of each other; once the stack is whole on disk its files are
-  named as landed, and the preview goes only when the tile's own picture is up.
+  named as landed, and the copy in memory goes only when the tile's own picture is up.
 
 ## What it keeps from the ZMART viewer, and what it leaves out
 
@@ -356,7 +356,7 @@ frames kept in memory are let go (`Library._open_from_files`).
   a registered overlap.
 - **Several channels in one TIFF file are not read**; one file per channel is,
   which is how mesoSPIM saves.
-- **The live preview is a thinned-out copy**: at most 512 voxels across and
+- **The running stack is a thinned-out copy**: at most 512 voxels across and
   256 planes deep. It is for watching the run; the tile on disk replaces it.
 - **Following from disk alone is as coarse as the writer's slabs** (see "What
   the window does").
@@ -371,7 +371,7 @@ Python                                    the page (source/)
 Viewer.add / remove / set_layout  --->    GET /api/state?since=N&events=M&follow=K   (waits)
   describes each channel as a               brings the layers into line in place
   neuroglancer layer (state.py)             (layers.js)
-Viewer.landed / preview_landed    --->      events: files that landed; exactly their
+Viewer.landed / running_landed    --->      events: files that landed; exactly their
                                             chunks are read again (engine/)
 Viewer.look_at_newest             --->      where the newest plane is (camera.js)
 Viewer.look_at / fit              --->      camera, applied once the sources settled
@@ -382,7 +382,7 @@ Viewer.on_pick                    <---    POST /api/pick   (a double-click)
 Viewer.on_show, on_remove         <---    POST /api/show, /api/remove (the list)
 Viewer.on_open                    <---    POST /api/open   (the list's folder button)
                                           GET  /data/<key>/...   (store bytes)
-                                          GET  /live/<name>/...  (a stack held in memory)
+                                          GET  /running/<name>/... (a stack held in memory)
 ```
 
 Python:
@@ -403,7 +403,7 @@ Python:
   the computer's memory and from the graphics card the page says it draws on.
 - `landing.py` answers "which files of this store are new?" cheaply, once a
   second, and turns the answer into how many planes of each stack are complete.
-- `live.py` is the stack being acquired, held in memory and read by the page
+- `running.py` is the stack being acquired, held in memory and read by the page
   as a small zarr store.
 - `watch.py` is the window without the window: `Library` holds the list of
   acquisitions and keeps a viewer in line with it and with the disk. Tested

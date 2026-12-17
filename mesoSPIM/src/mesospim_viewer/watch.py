@@ -18,7 +18,7 @@ operator opened from disk -- and for each whether it is shown. It keeps a
   changed -- a time point appended -- is read again on its own;
 - the stack being acquired right now is shown from memory, plane by plane, when
   the microscope feeds its frames in (:meth:`Library.begin_stack`,
-  :meth:`Library.add_plane`; see ``live.py``), and the tile on disk takes its
+  :meth:`Library.add_plane`; see ``running.py``), and the tile on disk takes its
   place once that stack is complete.
 
 Everything works on plain paths and a viewer, so it is tested without Qt; the
@@ -40,7 +40,7 @@ from typing import Callable
 
 from . import filestack
 from .landing import Landing, Progress, newest_change
-from .live import Held, PreviewStack, Stack
+from .running import Held, RunningStack, Stack
 from .omezarr import Channel, NotAStore, NotSupported, Store, read_levels, read_store
 from .viewer import Viewer
 
@@ -96,8 +96,8 @@ LIVE_S = 20.0
 # A finished stack is given to the page from disk once all of it is there and
 # nothing has landed for this long...
 SETTLE_S = 2.0
-# ...and the page then takes its preview off once the tile's own picture is up.
-# This long after, the preview's memory is let go whatever the page did.
+# ...and the page then takes its copy in memory off once the tile's own picture is up.
+# This long after, the running stack's memory is let go whatever the page did.
 HAND_OVER_S = 15.0
 # A stack that never completes on disk (the run was stopped) is handed over anyway.
 GIVE_UP_S = 90.0
@@ -105,10 +105,10 @@ GIVE_UP_S = 90.0
 # over with files still missing, its tile is looked at every second, so that a file
 # that does land late is on the picture within a second or so.
 LATE_FILES_S = 120.0
-# The preview takes in at most this many planes a second.
+# The running stack takes in at most this many planes a second.
 PLANES_PER_S = 4.0
-# Previews of finished stacks stay in memory up to this much; the oldest go first.
-PREVIEW_BYTES = 1 << 30
+# The copies in memory of finished stacks stay up to this much; the oldest go first.
+RUNNING_BYTES = 1 << 30
 
 # The entry at the top of the list that draws the acquisition table: the tiles planned,
 # before any of them is acquired (Library.plan). It holds no image data.
@@ -255,7 +255,7 @@ class Tile:
     woken_at: float = -1e9
     listed_at: float = 0.0  # when all of its folders were last listed
     # Stacks of this store, as (time point, channel), that are shown from their
-    # preview: their files are kept back from the page until the stack is whole.
+    # copy in memory: their files are kept back from the page until the stack is whole.
     held: set[tuple[int, int]] = field(default_factory=set)
     # A stack in a TIFF, raw or HDF5 file: all of it is there, and nothing lands in it.
     in_a_file: bool = False
@@ -325,7 +325,7 @@ class Dataset:
     hidden: bool = False  # the operator ticked it off: it is not shown again unasked
     started: float = 0.0
     tiles: dict[Path, Tile] = field(default_factory=dict)
-    previews: list[Held] = field(default_factory=list)
+    held: list[Held] = field(default_factory=list)
     running: Stack | None = None  # the stack the microscope is acquiring into it now
     in_run: bool = False  # the microscope is running it: between its stacks too
     over: bool = False  # the microscope said its run is finished
@@ -452,15 +452,15 @@ class Library:
         # Without waiting: if a look is going on right now, it lets them go itself.
         if self._lock.acquire(blocking=False):
             try:
-                self._let_previews_go()
+                self._let_running_stacks_go()
             finally:
                 self._lock.release()
 
-    def _let_previews_go(self) -> None:
+    def _let_running_stacks_go(self) -> None:
         """Forget every stack held in memory. Only for a library that is closed."""
         self._retiring = []
         for dataset in self.datasets:
-            dataset.previews.clear()
+            dataset.held.clear()
             dataset.running = None
 
     # -- what is on offer ----------------------------------------------------------
@@ -544,7 +544,7 @@ class Library:
         for dataset in list(self.datasets):
             # One whose folder was deleted goes from the list.
             gone = dataset.path is not None and not dataset.opened and dataset.path not in here
-            if gone and not dataset.in_run and not dataset.previews and not dataset.path.exists():
+            if gone and not dataset.in_run and not dataset.held and not dataset.path.exists():
                 self._take_off(dataset)
                 self.datasets.remove(dataset)
         top = self._resolved[listed[0].path] if listed else None
@@ -566,7 +566,7 @@ class Library:
                 self._take_off(other)
         if not dataset.shown:
             dataset.shown = True
-            self._put_previews_on(dataset)
+            self._put_running_stacks_on(dataset)
             self.viewer.fit()
 
     # -- opening from disk -----------------------------------------------------------
@@ -653,7 +653,7 @@ class Library:
             if dataset is None or dataset.in_run:
                 return False
             self._take_off(dataset)
-            for held in list(dataset.previews):
+            for held in list(dataset.held):
                 self._drop(held)
             if dataset.path is not None and not dataset.opened:
                 self._dismissed.add(dataset.path)
@@ -681,7 +681,7 @@ class Library:
                 if not dataset.shown:
                     dataset.shown = True
                     self._look(dataset, self.clock())
-                    self._put_previews_on(dataset)
+                    self._put_running_stacks_on(dataset)
                     if only or len(self.shown) == 1:
                         self.viewer.fit()
             elif dataset.shown:
@@ -692,9 +692,9 @@ class Library:
     def _take_off(self, dataset: Dataset) -> None:
         dataset.shown = False
         dataset.by_hand = False
-        for held in dataset.previews:
+        for held in dataset.held:
             if held.name:
-                self.viewer.remove_preview(held.name)
+                self.viewer.remove_running(held.name)
                 held.name = ""
         for tile in dataset.tiles.values():
             self.viewer.guard(tile.path, None)
@@ -705,11 +705,11 @@ class Library:
         # that has been read stays mapped until it is closed).
         filestack.let_go(in_files)
 
-    def _put_previews_on(self, dataset: Dataset) -> None:
-        for held in dataset.previews:
+    def _put_running_stacks_on(self, dataset: Dataset) -> None:
+        for held in dataset.held:
             # One that the tile on disk has taken over from stays off.
             if not held.name and not held.released:
-                held.name = self.viewer.add_preview(dataset.name, held.preview, held.preview.channel())
+                held.name = self.viewer.add_running(dataset.name, held.running, held.running.channel())
 
     # -- one look at the disk ----------------------------------------------------------
 
@@ -759,7 +759,7 @@ class Library:
         for dataset in datasets:
             with self._lock:
                 if self._closed:
-                    self._let_previews_go()
+                    self._let_running_stacks_go()
                     return  # closed while this look was going on
                 # A run paused by Live off is left where it is, on disk too.
                 wanted = dataset in self.datasets and dataset.shown and (self.collecting or not dataset.in_run)
@@ -770,7 +770,7 @@ class Library:
                 self._make_way()
                 with self._lock:
                     if self._closed:
-                        self._let_previews_go()
+                        self._let_running_stacks_go()
                         return
                     if dataset not in self.datasets or not dataset.shown:
                         break  # taken off the list or hidden while this look was going on
@@ -862,8 +862,8 @@ class Library:
             # screen from the camera's frames, and its files are kept from the page
             # until it is whole: there is nothing to gain from watching them land.
             # An earlier stack of the same tile that is waiting to be handed over
-            # from its preview is another matter: that needs the tile looked at.
-            mine = [held for held in dataset.previews if held.store == path and not held.released]
+            # from its copy in memory is another matter: that needs the tile looked at.
+            mine = [held for held in dataset.held if held.store == path and not held.released]
             fed = (
                 dataset.running is not None
                 and any(held.ended is None for held in mine)
@@ -892,7 +892,7 @@ class Library:
             # folder may, and so may one the microscope is running, or one
             # whose files are young; one opened from last year hardly.
             growing = dataset.path == self._top or dataset.in_run or tile.recent()
-            if dataset.in_run and dataset.previews:
+            if dataset.in_run and dataset.held:
                 # The microscope says which tile it writes next (begin_stack wakes
                 # it), so the others of its run need no watching: a glance now and
                 # then is enough, in case something reached them by another road.
@@ -940,7 +940,7 @@ class Library:
             tile.progress.add(files)
         kept = [file for file in files if tile.held_back(file)] if tile.held else []
         if kept:
-            for held in dataset.previews:
+            for held in dataset.held:
                 if held.store == path and not held.released and held.stack in tile.held:
                     held.files.extend(f for f in kept if tile.progress.stack_of(f) == held.stack)
             kept_back = set(kept)
@@ -974,9 +974,9 @@ class Library:
             # keep an eye on: its next files land any second.
             tile.woken_at = now
         dataset.tiles[path] = tile
-        for held in dataset.previews:
+        for held in dataset.held:
             if held.store == path and not held.released:
-                held.stack = tile.stack_key(held.preview.stack.time_point, held.preview.stack.channel_index)
+                held.stack = tile.stack_key(held.running.stack.time_point, held.running.stack.channel_index)
                 if tile.progress is not None:
                     held.files.extend(f for f in files if tile.progress.stack_of(f) == held.stack)
         self._hold(dataset, tile)
@@ -1003,7 +1003,7 @@ class Library:
         path, store, progress = tile.path, tile.store, tile.progress
         if progress is None or dataset.in_run:
             return 0
-        if any(held.store == path and not held.released for held in dataset.previews):
+        if any(held.store == path and not held.released for held in dataset.held):
             return 0
         wall = time.time()
         if wall - store.stamp[0] / 1e9 < SETTLED_S:
@@ -1017,10 +1017,10 @@ class Library:
 
     @staticmethod
     def _hold(dataset: Dataset, tile: Tile) -> None:
-        """Work out which stacks of a tile are shown from a preview and so kept back."""
+        """Work out which stacks of a tile are shown from a running stack and so kept back."""
         tile.held = {
             held.stack
-            for held in dataset.previews
+            for held in dataset.held
             if held.store == tile.path and held.stack is not None and not held.released
         }
 
@@ -1066,10 +1066,10 @@ class Library:
             if saved_as is not None:
                 dataset.files.add(saved_as)
             store = stack.store.expanduser().resolve() if stack.store is not None else None
-            earlier = list(dataset.previews)
-            preview = PreviewStack(stack)
-            held = Held(preview=preview, name="", layer=dataset.name, began=now, store=store)
-            dataset.previews.append(held)
+            earlier = list(dataset.held)
+            running = RunningStack(stack)
+            held = Held(running=running, name="", layer=dataset.name, began=now, store=store)
+            dataset.held.append(held)
             tile = dataset.tiles.get(store) if store is not None else None
             if tile is not None:
                 held.stack = tile.stack_key(stack.time_point, stack.channel_index)
@@ -1086,14 +1086,14 @@ class Library:
                 # The same stack once more -- stopped and started again -- takes
                 # the place of the earlier try, which lets go only now that the
                 # new one holds the stack's files back.
-                before = old.preview.stack
+                before = old.running.stack
                 same_place = old.store == store if store is not None else (
                     old.store is None and before.origin_um == stack.origin_um
                 )
                 if same_place and (before.time_point, before.channel) == (stack.time_point, stack.channel):
                     self._drop(old)
             if dataset.shown:
-                held.name = self.viewer.add_preview(dataset.name, preview, preview.channel())
+                held.name = self.viewer.add_running(dataset.name, running, running.channel())
             self._plane_at = -1e9
             self._offer()
 
@@ -1105,7 +1105,7 @@ class Library:
         listed again from its files when the run is over.) One the operator opened, or one
         on screen from earlier frames, stays."""
         for other in list(self.datasets):
-            if other.path is None or other.opened or other.in_run or other.previews:
+            if other.path is None or other.opened or other.in_run or other.held:
                 continue
             if not filestack.is_run(other.path):
                 continue
@@ -1127,17 +1127,17 @@ class Library:
             if held is None or now - self._plane_at < 0.9 / PLANES_PER_S:
                 return
             self._plane_at = now
-            preview = held.preview
-            unlit = preview.window is None
-            first = preview.top < 0
-            files = preview.add(index, frame)
+            running = held.running
+            unlit = running.window is None
+            first = running.top < 0
+            files = running.add(index, frame)
             if first and files:
                 self._offer()  # no longer waiting for its first planes
             if not held.name:
                 return
-            if unlit and preview.window is not None:
-                self.viewer.set_window(held.layer, preview.stack.channel, preview.window, only_if_unset=True)
-            self.viewer.preview_landed(held.name, files)
+            if unlit and running.window is not None:
+                self.viewer.set_window(held.layer, running.stack.channel, running.window, only_if_unset=True)
+            self.viewer.running_landed(held.name, files)
             self._point(now)
 
     def end_stack(self) -> None:
@@ -1148,12 +1148,12 @@ class Library:
                 if dataset.running is None:
                     continue
                 dataset.running = None
-                for held in dataset.previews:
+                for held in dataset.held:
                     if held.ended is None:
                         held.ended = now
-                        files = held.preview.finish()
+                        files = held.running.finish()
                         if held.name:
-                            self.viewer.preview_landed(held.name, files)
+                            self.viewer.running_landed(held.name, files)
 
     def end_run(self) -> None:
         """The microscope has finished the whole run: nothing more is coming."""
@@ -1176,7 +1176,7 @@ class Library:
         shown, it has many tiles, every one of them is on the list and finished, and
         the microscope is not running it. A picture of tiles that are still changing
         would be out of date as soon as it was made."""
-        if not dataset.shown or dataset.in_run or dataset.previews or dataset.running is not None:
+        if not dataset.shown or dataset.in_run or dataset.held or dataset.running is not None:
             return False
         if len(dataset.tiles) < OVERVIEW_FROM_TILES or len(dataset.tiles) != dataset.found_tiles:
             return False
@@ -1229,15 +1229,15 @@ class Library:
     def _acquiring(self) -> Held | None:
         for dataset in self.datasets:
             if dataset.running is not None:
-                for held in reversed(dataset.previews):
+                for held in reversed(dataset.held):
                     if held.ended is None:
                         return held
         return None
 
     def _hand_over(self, now: float) -> None:
-        """Give finished stacks to the page from disk, and take their previews away after."""
+        """Give finished stacks to the page from disk, and take their copies in memory away after."""
         for dataset in self.datasets:
-            for held in list(dataset.previews):
+            for held in list(dataset.held):
                 if held.ended is None or held.released or held.store is None:
                     continue
                 tile = dataset.tiles.get(held.store)
@@ -1252,22 +1252,22 @@ class Library:
         for due, held in list(self._retiring):
             if now >= due:
                 self._drop(held)
-        # Finished previews stay only within a budget; the oldest go first. Those
+        # The copies of finished stacks stay only within a budget; the oldest go first. Those
         # with nothing on disk to take their place are all there is of their
         # stacks, so the ones that have a tile go before them.
-        finished = [(d, h) for d in self.datasets for h in d.previews if h.ended is not None]
-        total = sum(held.preview.bytes for _, held in finished)
+        finished = [(d, h) for d in self.datasets for h in d.held if h.ended is not None]
+        total = sum(held.running.bytes for _, held in finished)
         for dataset, held in sorted(finished, key=lambda pair: (pair[1].store is None, pair[1].began)):
-            if total <= PREVIEW_BYTES:
+            if total <= RUNNING_BYTES:
                 break
-            total -= held.preview.bytes
+            total -= held.running.bytes
             tile = dataset.tiles.get(held.store) if held.store is not None else None
             if tile is not None and not held.released and held.stack is not None:
                 self._release(dataset, tile, held, now)
             self._drop(held)
 
     def _release(self, dataset: Dataset, tile: Tile, held: Held, now: float) -> None:
-        """Let the page have a stack from disk, and its preview go once that is drawn."""
+        """Let the page have a stack from disk, and its copy in memory go once that is drawn."""
         held.released = True
         if tile.progress is not None and held.stack is not None and not tile.progress.complete(held.stack):
             tile.late_until = now + LATE_FILES_S
@@ -1275,15 +1275,15 @@ class Library:
         files, held.files = held.files, []
         self._pass_on(dataset, tile, held, files)
         if held.name:
-            self.viewer.retire_preview(held.name)
+            self.viewer.retire_running(held.name)
         self._retiring.append((now + HAND_OVER_S, held))
 
     def _pass_on(self, dataset: Dataset, tile: Tile, held: Held, files: list[str]) -> None:
-        """What was kept back for a preview that lets go: named to the page, unless the
+        """What was kept back for a running stack that lets go: named to the page, unless the
         same stack is being acquired once more -- then it stays kept back, for the
-        preview that shows it now."""
+        running stack that shows it now."""
         if held.stack in tile.held:
-            for other in dataset.previews:
+            for other in dataset.held:
                 if other is not held and not other.released and (other.store, other.stack) == (held.store, held.stack):
                     other.files.extend(files)
                     return
@@ -1291,14 +1291,14 @@ class Library:
         self.viewer.landed(tile.path, list(dict.fromkeys(files)))
 
     def _drop(self, held: Held) -> None:
-        """Let a preview go for good."""
+        """Let a running stack go for good."""
         self._retiring = [(due, other) for due, other in self._retiring if other is not held]
         if held.name:
-            self.viewer.remove_preview(held.name)
+            self.viewer.remove_running(held.name)
             held.name = ""
         for dataset in self.datasets:
-            if held in dataset.previews:
-                dataset.previews.remove(held)
+            if held in dataset.held:
+                dataset.held.remove(held)
                 tile = dataset.tiles.get(held.store) if held.store is not None else None
                 if tile is not None and not held.released:
                     held.released = True
@@ -1421,22 +1421,22 @@ class Library:
             for name in dataset.listed_positions:
                 place = dataset.listed_places.get(name)
                 found.setdefault(name, {"um": place} if place else {})
-        for held in dataset.previews:
-            stack = held.preview.stack
+        for held in dataset.held:
+            stack = held.running.stack
             if stack.tile:
                 found.setdefault(stack.tile, {}).setdefault("um", stack_place(stack))
         if dataset.in_run:
             # Of each tile, the channels whose stack the microscope has finished, at its newest time point.
             finished: dict[str, tuple[int, set[str]]] = {}
-            for held in dataset.previews:
-                stack = held.preview.stack
+            for held in dataset.held:
+                stack = held.running.stack
                 point, channels = finished.get(stack.tile, (stack.time_point, set()))
                 if stack.time_point > point:
                     point, channels = stack.time_point, set()
                 if held.ended is not None and stack.time_point == point:
                     channels.add(stack.channel)
                 finished[stack.tile] = (point, channels)
-            last = dataset.previews[-1].preview.stack if dataset.previews else None
+            last = dataset.held[-1].running.stack if dataset.held else None
             wanted = len(last.channels) if last is not None else 1
             # The tile being acquired; between two of its stacks, the one last begun, until it is whole.
             now = dataset.running.tile if dataset.running is not None else (
@@ -1453,7 +1453,7 @@ class Library:
                     position["acquired"] = done
                 else:
                     position["state"] = "next"
-            total = max((held.preview.stack.tiles for held in dataset.previews), default=0)
+            total = max((held.running.stack.tiles for held in dataset.held), default=0)
             for number in range(1, total + 1):
                 found.setdefault(f"Tile {number}", {"state": "next"})
             # Where the tiles lie that have not begun, from what the microscope last said.
@@ -1466,8 +1466,8 @@ class Library:
     def _channels(dataset: Dataset) -> list[str]:
         """Its channels, in the order they are saved: as the microscope said, as the tiles
         shown hold them, or read once from its first tile."""
-        for held in reversed(dataset.previews):
-            return list(held.preview.stack.channels)
+        for held in reversed(dataset.held):
+            return list(held.running.stack.channels)
         labels: list[str] = []
         stores = [tile.store for tile in dataset.tiles.values()] if dataset.shown else []
         if not stores and not dataset.listed_channels:
@@ -1490,7 +1490,7 @@ class Library:
         """How many tiles are shown: stores at different places. A run saved as one
         store per tile and channel has several stores to a tile. A run with nothing
         on disk the viewer reads (TIFF, HDF5, raw) is shown from the camera's frames:
-        its tiles are the places of its previews."""
+        its tiles are the places of its running stacks."""
         places = set()
         for tile in dataset.tiles.values():
             store = tile.store
@@ -1502,12 +1502,12 @@ class Library:
                 )
             )
         if not places:
-            places = {tuple(round(value, 3) for value in held.preview.stack.origin_um) for held in dataset.previews}
+            places = {tuple(round(value, 3) for value in held.running.stack.origin_um) for held in dataset.held}
         return len(places)
 
     @staticmethod
     def _holds_nothing(dataset: Dataset) -> bool:
-        if any(held.preview.top >= 0 for held in dataset.previews):
+        if any(held.running.top >= 0 for held in dataset.held):
             return False
         # A stack in a TIFF, raw or HDF5 file is all there: nothing lands in it to be seen.
         return not any(tile.in_a_file or tile.landing.holds_data for tile in dataset.tiles.values())
@@ -1531,14 +1531,14 @@ class Library:
             return
         held = self._acquiring()
         if held is not None and held.name:
-            depth = held.preview.newest_um
+            depth = held.running.newest_um
             if depth is not None:
-                preview = held.preview
+                running = held.running
                 self.viewer.look_at_newest(
                     z=depth,
-                    t=float(preview.stack.time_point),
-                    preview=held.name,
-                    chunk=[0, 0, preview.top, preview.stack.channel_index, 0],
+                    t=float(running.stack.time_point),
+                    running=held.name,
+                    chunk=[0, 0, running.top, running.stack.channel_index, 0],
                 )
                 return
         newest: tuple[float, Tile] | None = None

@@ -8,7 +8,7 @@ when the tile is finished.
 
 So the tile being acquired is not read from disk at all. mesoSPIM-control
 already hands the newest camera frame to its camera window; the same frame is
-thinned out here into a small stack held in memory (:class:`PreviewStack`), and
+thinned out here into a small stack held in memory (:class:`RunningStack`), and
 the page reads that as one more source: a little zarr store whose planes exist
 the moment the camera delivered them. It costs the acquisition one thinned-out
 copy of a frame and no disk reads, and it works whatever format the run is
@@ -32,7 +32,7 @@ from pathlib import Path
 
 from .omezarr import Channel, robust_window
 
-# A preview is at most this many voxels across and this many planes deep: a
+# A running stack is at most this many voxels across and this many planes deep: a
 # stack of any size then costs at most 512 * 512 * 256 * 2 bytes, 128 MB, and
 # typically a quarter of that.
 MAX_ACROSS = 512
@@ -40,12 +40,12 @@ MAX_PLANES = 256
 
 
 def thinning(frame_shape: tuple[int, int], max_across: int = MAX_ACROSS) -> int:
-    """Every how many pixels of a frame the preview keeps one."""
+    """Every how many pixels of a frame the running stack keeps one."""
     return max(1, math.ceil(max(frame_shape) / max_across))
 
 
 def thin(frame, max_across: int = MAX_ACROSS):
-    """A frame thinned out for the preview, as a copy of its own.
+    """A frame thinned out for the running stack, as a copy of its own.
 
     Done the moment a frame is handed over, so the camera may reuse the frame's
     memory straight after.
@@ -88,7 +88,7 @@ class Stack:
     # draws its map of the tiles from this, the ones still to come included.
     places: tuple[tuple[str, tuple[float, float, float, float, float, float]], ...] = ()
     # Described to a viewer opened while the stack was being acquired: its first planes
-    # were not seen (see PreviewStack.add).
+    # were not seen (see RunningStack.add).
     joined: bool = False
 
     @property
@@ -96,7 +96,7 @@ class Stack:
         return self.channels.index(self.channel) if self.channel in self.channels else 0
 
 
-class PreviewStack:
+class RunningStack:
     """A thinned-out copy of a stack, filled plane by plane, read as a zarr store.
 
     Every ``step`` -th pixel across and every ``every`` -th plane is kept. The
@@ -120,7 +120,7 @@ class PreviewStack:
             math.ceil(width / self.step),
         )
         self.data = np.zeros(self.shape, dtype="<u2")
-        self.top = -1  # the highest plane of the preview that has arrived
+        self.top = -1  # the highest plane of the running stack that has arrived
         self.plane = -1  # the stack's own plane that arrived last
         self.window: tuple[float, float] | None = None
         self._lock = threading.Lock()
@@ -132,8 +132,8 @@ class PreviewStack:
         """Take the stack's plane ``index``; return the chunk files that now exist.
 
         Frames may skip planes -- the microscope passes on every other one, or
-        fewer when it is busy -- so a plane of the preview that no frame fell on
-        is filled with the next one that arrives: the preview never has a hole.
+        fewer when it is busy -- so a plane of the running stack that no frame fell on
+        is filled with the next one that arrives: the running stack never has a hole.
 
         Except for a stack the viewer joined while it was acquired (``Stack.joined``):
         the planes before its first frame were not seen, and they stay empty instead of
@@ -152,7 +152,7 @@ class PreviewStack:
         with self._lock:
             self.plane = max(self.plane, index)
             if at <= self.top:
-                # A plane of the preview stands for several of the stack's. The
+                # A plane of the running stack stands for several of the stack's. The
                 # first frame that falls on it stays: a plane that is on screen
                 # is not written again under the viewer's eyes.
                 return []
@@ -190,9 +190,9 @@ class PreviewStack:
 
     @property
     def newest_um(self) -> float | None:
-        """The depth of the preview's plane that arrived last, or None before the first.
+        """The depth of the running stack's plane that arrived last, or None before the first.
 
-        The middle of that plane of the preview, which may stand for several of
+        The middle of that plane of the running stack, which may stand for several of
         the stack's: a view placed there draws this plane and no later one."""
         if self.top < 0:
             return None
@@ -237,7 +237,7 @@ class PreviewStack:
             "multiscales": [
                 {
                     "version": "0.4",
-                    "name": "preview",
+                    "name": "running",
                     "axes": axes,
                     "datasets": [{"path": "0", "coordinateTransformations": transformations}],
                 }
@@ -266,10 +266,10 @@ class PreviewStack:
 
 @dataclass
 class Held:
-    """A stack that is shown from its preview, and what is kept back of its tile on disk."""
+    """A stack that is shown from its copy in memory, and what is kept back of its tile on disk."""
 
-    preview: PreviewStack
-    name: str  # the preview's name on the viewer
+    running: RunningStack
+    name: str  # the running stack's name on the viewer
     layer: str
     began: float
     ended: float | None = None  # when the microscope finished acquiring it

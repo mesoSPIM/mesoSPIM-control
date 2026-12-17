@@ -36,7 +36,7 @@ import threading
 import time
 from pathlib import Path
 
-from .live import Stack, thin
+from .running import Stack, thin
 from .omezarr import NotAStore
 from .viewer import Viewer, _qt
 from .watch import PLANES_PER_S, TABLE, Library
@@ -191,7 +191,7 @@ def make_window_class():
 
             Returns at once: the frame is thinned out here (a copy of every few
             pixels) and everything else happens off the GUI thread. Frames
-            arriving faster than the preview takes them are passed over.
+            arriving faster than the running stack takes them are passed over.
             """
             now = time.monotonic()
             if now - self._plane_at < 1.0 / PLANES_PER_S or self._feed.qsize() > WAITING_PLANES:

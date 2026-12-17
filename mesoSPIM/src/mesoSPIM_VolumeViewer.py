@@ -270,7 +270,7 @@ def describe_stack(core, acq, acq_list, frame_shape):
     mesoSPIM-control knows about it: a ``mesospim_viewer.Stack``.
 
     Sizes and positions are the ones the image writers save (the pixel size of the
-    zoom, the z step, the place ``stack_origin_um`` gives), so the preview sits exactly
+    zoom, the z step, the place ``stack_origin_um`` gives), so the running stack sits exactly
     where the tile on disk will.
     """
     from mesoSPIM.src.mesospim_viewer import Stack
@@ -554,7 +554,7 @@ class Feed(QtCore.QObject):
                 self.told = window
             # The camera counts on while the frame waits to be shown, so the plane is
             # the newest one the camera has, give or take a frame: near enough for a
-            # preview, and the tile on disk takes its place once it is whole.
+            # running stack, and the tile on disk takes its place once it is whole.
             index = max(0, int(getattr(self.core.camera_worker, 'cur_image', 1)) - 1)
             window.add_plane(index, frame)
         except Exception:

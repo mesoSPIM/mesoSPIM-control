@@ -31,7 +31,7 @@ from typing import Callable
 from .memory import ENGINE_GPU_MB, ENGINE_SYSTEM_MB, card_mb, system_mb
 from .omezarr import Channel, Store, read_store, sample_window
 from .server import ViewServer
-from .state import LAYOUTS, Layer, OverviewSource, Placement, Preview, engine_state, state_json, store_times
+from .state import LAYOUTS, Layer, OverviewSource, Placement, Running, engine_state, state_json, store_times
 
 
 def _measure(layer: Layer, placement: Placement) -> None:
@@ -131,7 +131,7 @@ class Viewer:
         self._revisions: dict[Path, int] = {}
         # For how many time points the page was told each store has room.
         self._room: dict[Path, int] = {}
-        self._previews = 0
+        self._running = 0
         self._layout = layout
         self._ui = {"transparent": transparent, "chrome": ui}
         if memory:
@@ -192,7 +192,7 @@ class Viewer:
         if server is not None:
             server.stopped = True
             # The stacks shown from memory are served from here; a stopped viewer shows nothing.
-            server.live.clear()
+            server.running.clear()
             server.shutdown()
             server.server_close()
 
@@ -449,35 +449,35 @@ class Viewer:
                 return False
             held.placements = kept
             held.outgoing = [entry for entry in held.outgoing if entry[0].store.path != wanted]
-            if not kept and not held.previews:
+            if not kept and not held.running:
                 del self._layers[layer]
             self._publish()
             return True
 
     # -- stacks shown from memory while they are acquired --------------------------
 
-    def add_preview(self, layer: str, source, channel: Channel, *, visible: bool = True) -> str:
-        """Show a stack that is being acquired, from memory, and return the preview's name.
+    def add_running(self, layer: str, source, channel: Channel, *, visible: bool = True) -> str:
+        """Show a stack that is being acquired, from memory, and return the running stack's name.
 
         ``source`` answers ``read(path)`` with the bytes of a small zarr store
-        (``live.PreviewStack``); it joins the layer's channel called
+        (``running.RunningStack``); it joins the layer's channel called
         ``channel.label`` as one more source. Planes are announced with
-        :meth:`preview_landed` as they arrive.
+        :meth:`running_landed` as they arrive.
         """
         self.start()
         assert self._server is not None
         with self._lock:
-            self._previews += 1
-            name = f"live-{self._previews}"
-            self._server.live[name] = source
+            self._running += 1
+            name = f"running-{self._running}"
+            self._server.running[name] = source
             held = self._layers.get(layer)
             if held is None:
                 held = self._layers[layer] = Layer(name=layer, visible=visible)
             stack = getattr(source, "stack", None)
-            held.previews.append(
-                Preview(
+            held.running.append(
+                Running(
                     id=name,
-                    url=f"{self._server.url}live/{name}/|zarr2:",
+                    url=f"{self._server.url}running/{name}/|zarr2:",
                     channel=channel,
                     index=getattr(stack, "channel_index", 0),
                     voxel_um=getattr(stack, "voxel_um", None),
@@ -487,54 +487,54 @@ class Viewer:
             self._publish()
         return name
 
-    def preview_landed(self, name: str, files: list[str]) -> None:
-        """Say that planes of a preview have arrived (their chunk files inside its store)."""
+    def running_landed(self, name: str, files: list[str]) -> None:
+        """Say that planes of a running stack have arrived (their chunk files inside its store)."""
         if self._server is not None and files:
-            self._server.scene.emit({"type": "landed", "store": f"live/{name}", "files": list(files)})
+            self._server.scene.emit({"type": "landed", "store": f"running/{name}", "files": list(files)})
 
-    def retire_preview(self, name: str) -> None:
-        """Say that the stack a preview shows is on disk now: the page takes the
-        preview off as soon as the tile's own picture is up. :meth:`remove_preview`
+    def retire_running(self, name: str) -> None:
+        """Say that the stack a running stack holds is on disk now: the page takes the
+        running stack off as soon as the tile's own picture is up. :meth:`remove_running`
         still has to follow, to let its memory go."""
         with self._lock:
             for held in self._layers.values():
-                for at, preview in enumerate(held.previews):
-                    if preview.id == name and not preview.retiring:
-                        held.previews[at] = replace(preview, retiring=True)
+                for at, running in enumerate(held.running):
+                    if running.id == name and not running.retiring:
+                        held.running[at] = replace(running, retiring=True)
                         self._publish()
                         return
 
-    def remove_preview(self, name: str) -> bool:
+    def remove_running(self, name: str) -> bool:
         with self._lock:
             found = False
             for layer_name, held in list(self._layers.items()):
-                kept = [preview for preview in held.previews if preview.id != name]
-                if len(kept) != len(held.previews):
-                    held.previews = kept
+                kept = [running for running in held.running if running.id != name]
+                if len(kept) != len(held.running):
+                    held.running = kept
                     found = True
                     if not held.placements and not kept:
                         del self._layers[layer_name]
             if found:
                 self._publish()
             if self._server is not None:
-                self._server.live.pop(name, None)
+                self._server.running.pop(name, None)
             return found
 
-    def look_at_newest(self, *, preview: str | None = None, chunk: list[int] | None = None, **axes: float) -> None:
+    def look_at_newest(self, *, running: str | None = None, chunk: list[int] | None = None, **axes: float) -> None:
         """Where the newest data of a running acquisition is, by axis name in micrometres
         (the time point for ``t``). A page that follows the acquisition goes there;
         one the operator has moved stays where it is. Without axes: nothing is running.
 
-        ``preview`` and ``chunk`` name the chunk of a preview that holds that plane
-        (its place in the preview's grid of chunks, as x, y, z, c, t): the page
+        ``running`` and ``chunk`` name the chunk of a running stack that holds that plane
+        (its place in the running stack's grid of chunks, as x, y, z, c, t): the page
         loads it first and steps once it can be drawn, so following never shows
         an empty picture between two planes.
         """
         self.start()
         assert self._server is not None
         where: dict | None = dict(axes) or None
-        if where is not None and preview and chunk is not None:
-            where["await"] = {"store": f"live/{preview}", "chunk": list(chunk)}
+        if where is not None and running and chunk is not None:
+            where["await"] = {"store": f"running/{running}", "chunk": list(chunk)}
         self._server.scene.look_at_newest(where)
 
     def stage(self, fov: dict | None) -> None:

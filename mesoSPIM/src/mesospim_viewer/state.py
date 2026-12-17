@@ -83,22 +83,22 @@ class Placement:
 
 
 @dataclass(frozen=True)
-class Preview:
+class Running:
     """A stack the microscope is acquiring right now, shown from memory.
 
-    One channel of one tile at one time point (see ``live.py``): a source of
+    One channel of one tile at one time point (see ``running.py``): a source of
     its own in that channel's layer until the stack is on disk.
     """
 
     id: str
     url: str
     channel: Channel
-    index: int = 0  # which channel of the preview's own store it is
+    index: int = 0  # which channel of the running stack's own store it is
     voxel_um: tuple[float, float, float] | None = None  # of the stack itself: z, y, x
     timed: bool = True
     times: int = 1  # the time points there are once this stack is acquired: its own, counted from one
     # The stack is on disk now and the tile there is taking over: the page lets
-    # the preview go as soon as the tile's picture is up.
+    # the running stack go as soon as the tile's picture is up.
     retiring: bool = False
 
 
@@ -247,7 +247,7 @@ class Layer:
     data for a channel that was given none (see :func:`omezarr.sample_window`).
     A window given by the store or by the caller always comes first.
 
-    ``previews`` are stacks being acquired right now, shown from memory.
+    ``running`` are stacks being acquired right now, shown from memory.
     """
 
     name: str
@@ -255,7 +255,7 @@ class Layer:
     channels: list[Channel] | None = None
     visible: bool = True
     measured: dict[str, tuple[float, float]] = field(default_factory=dict)
-    previews: list[Preview] = field(default_factory=list)
+    running: list[Running] = field(default_factory=list)
     # Stores whose shape has changed (a time point appended) are read again, under a
     # new address. The reading the page has on screen is kept until the new one's
     # picture is up, so that the tile does not go black in between. Each entry is the
@@ -304,7 +304,7 @@ class Layer:
 
         Channels in the order the stores declare them; for one store per tile
         and channel, in the order they were first seen. A channel that only a
-        preview has brought so far is listed too, without stores.
+        running stack has brought so far is listed too, without stores.
         """
         found: list[tuple[Channel, list[Placement], int | None]] = []
         if self.split:
@@ -325,17 +325,17 @@ class Layer:
                 pinned = index if first.channel_axis is not None else None
                 found.append((channel, list(self.placements), pinned))
         known = {channel.label for channel, _, _ in found}
-        for preview in self.previews:
-            if preview.channel.label in known:
+        for running in self.running:
+            if running.channel.label in known:
                 continue
-            known.add(preview.channel.label)
+            known.add(running.channel.label)
             index = len(found)
-            colour = preview.channel.color or default_colour(preview.channel.label, index, index + 1)
-            found.append((replace(preview.channel, color=colour), [], None))
+            colour = running.channel.color or default_colour(running.channel.label, index, index + 1)
+            found.append((replace(running.channel, color=colour), [], None))
         return found
 
     def to_json(self, transparent: bool = False) -> list[dict]:
-        if not self.placements and not self.previews:
+        if not self.placements and not self.running:
             raise ValueError(f"layer {self.name!r} has no stores")
         layers = []
         for channel, placements, pinned in self.shown_channels():
@@ -343,16 +343,16 @@ class Layer:
             sources = [source_json(placement) for placement in placements]
             ids = [placement.id for placement in placements]
             retiring = []
-            for preview in self.previews:
-                if preview.channel.label == channel.label:
-                    sources.append({"url": preview.url})
-                    ids.append(preview.id)
-                    if preview.retiring:
-                        retiring.append(preview.id)
+            for running in self.running:
+                if running.channel.label == channel.label:
+                    sources.append({"url": running.url})
+                    ids.append(running.id)
+                    if running.retiring:
+                        retiring.append(running.id)
                     if pinned is None:
-                        # A preview has a channel axis of its own (live.py); a layer
-                        # whose stores have none reads the preview at its index.
-                        pinned = preview.index
+                        # A running stack has a channel axis of its own (running.py); a layer
+                        # whose stores have none reads the running stack at its index.
+                        pinned = running.index
             overview = self.overviews.get(channel.label) or self.overviews.get("")
             if overview is not None and placements:
                 sources.append({"url": overview.url})
@@ -370,7 +370,7 @@ class Layer:
                 "name": channel_layer_name(self.name, channel),
                 "source": sources,
                 "shader": TRANSPARENT_SHADER if transparent else SHADER,
-                # A preview holds the camera's 16-bit frames; a store says what it holds.
+                # A running stack holds the camera's 16-bit frames; a store says what it holds.
                 "shaderControls": channel_controls(
                     channel, top=placements[0].store.top if placements else 65535.0
                 ),
@@ -391,7 +391,7 @@ class Layer:
                 # along time is no measure of it.
                 "_times": max(
                     [store_times(placement.store) for placement in placements]
-                    + [preview.times for preview in self.previews if preview.channel.label == channel.label]
+                    + [running.times for running in self.running if running.channel.label == channel.label]
                     + [1]
                 ),
                 # The source that is an overview of this layer's tiles, and its rule
@@ -419,7 +419,7 @@ def state_json(layers: list[Layer], *, layout: str = "xy", transparent: bool = F
         "layers": [
             engine_layer
             for layer in layers
-            if layer.placements or layer.previews
+            if layer.placements or layer.running
             for engine_layer in layer.to_json(transparent)
         ],
         "layout": layout,
@@ -452,11 +452,11 @@ def dimensions(layers: list[Layer]) -> dict[str, list]:
                 size = store.scale[index] * factor
                 if size > 0 and (axis.name not in finest or size < finest[axis.name]):
                     finest[axis.name] = size
-        for preview in layer.previews:
-            if preview.voxel_um is None:
+        for running in layer.running:
+            if running.voxel_um is None:
                 continue
-            timed = timed or preview.timed
-            for name, size in zip(("z", "y", "x"), preview.voxel_um):
+            timed = timed or running.timed
+            for name, size in zip(("z", "y", "x"), running.voxel_um):
                 size *= 1e-6
                 if size > 0 and (name not in finest or size < finest[name]):
                     finest[name] = size

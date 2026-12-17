@@ -2,7 +2,7 @@
  * In the page: pass on to the engine's chunk worker which files have landed.
  *
  * Python names a store by the first two parts of its address (`data/3`, or
- * `live/live-2` for a stack shown from memory) and lists the files; every
+ * `running/running-2` for a stack shown from memory) and lists the files; every
  * chunk source the engine holds over that store -- one per copy of the image
  * pyramid -- is told, and reads again just the chunks that come from those
  * files (worker_landed.js).

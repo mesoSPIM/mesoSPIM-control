@@ -5,8 +5,8 @@ Four kinds of request, kept deliberately plain:
 - ``/`` and the page's own files, from the built ``dist`` folder;
 - ``/data/<key>/...`` -- the files of a registered store, with byte ranges
   (sharded zarr v3 needs them) and revalidation by ETag;
-- ``/live/<name>/...`` -- a stack being acquired, served from memory as a
-  small zarr store (``live.py``);
+- ``/running/<name>/...`` -- a stack being acquired, served from memory as a
+  small zarr store (``running.py``);
 - ``/api/...`` -- the scene as JSON and the events since, long-polled by the
   page, and the short reports the page posts back: where the camera is, what
   was clicked, which acquisition was ticked on or off in the panel's list or
@@ -194,7 +194,7 @@ class Stores:
     A store can be given a *guard*: a function that says, for a file of the
     store, whether the page may not have it yet. The live view uses it to keep
     a stack that is being written off the picture until all of it is on disk,
-    while the stack's preview is shown in its place (``live.py``).
+    while the stack's copy in memory is shown in its place (``running.py``).
     """
 
     def __init__(self) -> None:
@@ -505,9 +505,9 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._send_bytes(body, head=head)
             return
-        if route.startswith("/live/"):
-            pieces = route[len("/live/") :].split("/", 1)
-            source = self.server.live.get(pieces[0])
+        if route.startswith("/running/"):
+            pieces = route[len("/running/") :].split("/", 1)
+            source = self.server.running.get(pieces[0])
             body = source.read(pieces[1] if len(pieces) > 1 else "") if source is not None else None
             if body is None:
                 self._send_empty(HTTPStatus.NOT_FOUND)
@@ -690,7 +690,7 @@ class ViewServer(ThreadingHTTPServer):
         # how much of that card's memory the page may fill (see memory.py).
         self.card_asked: Callable[[str], dict] | None = None
         # Stacks shown from memory while they are acquired, by the name in their address.
-        self.live: dict[str, object] = {}
+        self.running: dict[str, object] = {}
         # Small pictures of whole acquisitions, made in memory, by the name in their address.
         self.overviews: dict[str, object] = {}
         self.last_view: dict | None = None
