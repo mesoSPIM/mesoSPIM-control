@@ -57,3 +57,6 @@ node_modules/
 volume_viewer_rehearsal.txt
 windows_check_report.md
 /dev_reports
+
+# Written by mesoSPIM/src/mesospim_viewer/demo.py
+testdata/

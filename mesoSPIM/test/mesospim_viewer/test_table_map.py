@@ -165,16 +165,27 @@ def offered(library) -> list[dict]:
 PLACES = (("Tile 1", (0, 100, 0, 80, 0, 50)), ("Tile 2", (90, 190, 0, 80, 0, 50)))
 
 
-def test_the_acquisition_table_is_listed_first_before_any_run(library, tiles):
-    library.open(tiles[0].parent)
+def test_the_acquisition_table_is_listed_first_before_any_run(library):
     library.plan(PLACES, ["Tile 2"], ["488"])
     table, *others = offered(library)
-    assert table["name"] == TABLE and table["table"] is True and others
+    assert table["name"] == TABLE and table["table"] is True
     assert table["removable"] is False and table["shown"] is False and table["live"] is False
     assert [one["name"] for one in table["positions"]] == ["Tile 1", "Tile 2"]
     assert table["positions"][0] == {"name": "Tile 1", "um": {"x": [0, 100], "y": [0, 80], "z": [0, 50]}}
     assert table["positions"][1]["selected"] is True
     assert table["channels"] == ["488"]
+
+
+def test_a_dataset_opened_from_disk_hides_the_acquisition_table(library, tiles):
+    """An opened dataset is not the microscope's: its tiles are not mixed with the table's,
+    and its map has no FOV box. Taken off the list, the table comes back."""
+    library.plan(PLACES, ["Tile 2"], ["488"])
+    (name,) = library.open(tiles[0].parent)
+    listed = offered(library)
+    assert TABLE not in [one["name"] for one in listed]
+    assert all(one.get("opened") is True for one in listed)
+    library.remove(name)
+    assert [one["name"] for one in offered(library)] == [TABLE]
 
 
 def test_the_table_follows_the_table_as_it_changes(library):

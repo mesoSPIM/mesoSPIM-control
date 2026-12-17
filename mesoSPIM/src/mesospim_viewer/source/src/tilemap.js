@@ -88,7 +88,7 @@ export function tileMapper(viewer) {
     // one (and drew nothing) until the stage moved.
     if (current === null) return;
     const { drawing, tiles, fovBox, fovLabel } = current;
-    const shown = isPlace(fov);
+    const shown = current.withFov && isPlace(fov);
     const x = shown ? [Math.min(tiles.x[0], fov.x[0]), Math.max(tiles.x[1], fov.x[1])] : tiles.x;
     const y = shown ? [Math.min(tiles.y[0], fov.y[0]), Math.max(tiles.y[1], fov.y[1])] : tiles.y;
     const wide = Math.max(x[1] - x[0], 1e-6);
@@ -148,8 +148,9 @@ export function tileMapper(viewer) {
      * them has a place yet. `marked` is the name of the position that is selected in the
      * map; `selected` positions are those of rows selected in the acquisition table.
      * `onHover` and `onPick` are told the position pointed at (or null) and the one clicked.
+     * `withFov` false leaves the camera's box off (a dataset opened from disk, not the stage's).
      */
-    build(positions, { marked, channels, note, onHover, onPick }) {
+    build(positions, { marked, channels, note, onHover, onPick, withFov = true }) {
       const placed = positions.filter(hasPlace);
       if (placed.length === 0) return null;
       const xs = placed.flatMap((one) => one.um.x);
@@ -248,7 +249,7 @@ export function tileMapper(viewer) {
       drawing.append(fovBox, fovLabel, inView);
       root.append(drawing, caption);
       current = {
-        root, drawing, cells, inView, fovBox, fovLabel, tiles, bounds: tiles, margin: 0, say,
+        root, drawing, cells, inView, fovBox, fovLabel, tiles, bounds: tiles, margin: 0, say, withFov,
         byName: new Map(placed.map((one) => [one.name, one])),
       };
       drawFov();

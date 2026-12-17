@@ -1370,7 +1370,10 @@ class Library:
     def _offer(self) -> None:
         now = self.clock()
         offered = []
-        table = self._table_entry()
+        # A dataset opened from disk is not the microscope's: while one is listed, the
+        # acquisition table is left out, so that its tiles are not mixed with the dataset's.
+        opened = any(dataset.opened for dataset in self.datasets)
+        table = None if opened else self._table_entry()
         if table is not None:
             offered.append(table)
         for dataset in self.datasets:
@@ -1388,6 +1391,9 @@ class Library:
                 # Shown, but with nothing to draw yet: the page says what it waits for.
                 "empty": dataset.shown and self._holds_nothing(dataset),
             }
+            if dataset.opened:
+                # Opened from disk: not where the microscope is, so its map has no FOV box.
+                entry["opened"] = True
             offered.append(entry)
             if dataset.shown:
                 # While it is being written nobody knows its brightness: the page

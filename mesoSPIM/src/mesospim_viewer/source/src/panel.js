@@ -369,7 +369,7 @@ function acquisitionsCard(viewer, post) {
         const unplaced = positions.filter((one) => !(one.um?.x && one.um?.y));
         const toCome = unplaced.filter((one) => one.state === "next").length;
         const map = mapper.build(positions, {
-          marked, channels,
+          marked, channels, withFov: entry.opened !== true,
           note: unplaced.length > MOST_LISTED && toCome ? `${toCome} more to come` : "",
           onHover: (position) => point(position === null ? null : { name: entry.name, position: position.name }),
           onPick: (position) => pick(entry, position.name),
