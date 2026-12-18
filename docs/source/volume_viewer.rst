@@ -137,10 +137,50 @@ The settings are in the *Preview* box of the panel:
 "Detail" and "Keep a plane every" decide the grid of a preview, which cannot
 change once the preview exists. That is why they apply from the next one.
 
-A preview is kept in the computer's memory for now and is gone when mesoSPIM
-is closed. One preview holds up to 2 GB; when it reaches that, it keeps no more
-frames and says so on the picture, and the camera's current frame is still
-shown. (Previews saved to disk, with a list of earlier ones, are planned.)
+**Previews are saved by themselves.** There is no save button. A preview is
+written to disk as it is made, into the folder the configuration names
+(``preview_folder``), in a folder of its own that is named by the time it
+began:
+
+.. code-block:: text
+
+   D:/mesoSPIM_previews/
+     settings.json               the disk limit you chose in the panel
+     2026-12-17_14-20-05/        one preview
+       preview.json              zoom, detail, plane distance, lasers, what was explored
+       488.zarr/                 one OME-Zarr store for each laser
+       561.zarr/
+
+Earlier previews stay on disk, also when mesoSPIM is closed and started again.
+The *Previews* box of the panel lists them, the newest on top, each with the
+time it began, its lasers and its size on disk. The one being made, or made
+last, is marked **Now**. A click on an entry shows that preview; one is shown
+at a time. An earlier preview has a × that removes it from disk. Because that
+cannot be undone, the × asks once more: press it, and press **Delete?** within
+a few seconds.
+
+**One limit covers all previews together.** It starts at what the
+configuration says (``preview_disk_limit_GB``, 200 GB if it says nothing).
+Below the list the panel shows how much the previews take against it, and
+**Change** sets another limit, which is remembered. When the previews go over
+the limit, the oldest one is removed. The preview that is being made is never
+removed, and neither is the one you are looking at. If the preview being made
+reaches the limit alone, it keeps no more frames and says so on the picture.
+The camera's current frame is still shown.
+
+If the folder is missing and cannot be made, or cannot be written, Preview
+still shows the camera's current frame, keeps nothing, and says why on the
+picture.
+
+Each laser's store is an ordinary OME-Zarr store (zarr version 2, 16-bit,
+uncompressed, in two sizes), so other programs can open it. It is described as
+one very large array, far larger than the stage can travel, of which only the
+blocks that were visited exist as files. So a block keeps its file name
+whatever is explored later. The frame the camera sees now is not saved, only
+the frames that were kept.
+
+When mesoSPIM is closed, what is still in memory is written, within five
+seconds, and no file is left open.
 
 The viewer does not slow Live down. With every frame it only notes where the
 stage is. Four times a second it takes a thinned-out copy of the frame, which
@@ -152,9 +192,10 @@ As for the tiles of an acquisition, a frame is placed by the pixel size of the
 zoom, without the camera's binning. With 2 × 2 binning a preview is therefore
 drawn at half its true size, exactly as an acquisition is.
 
-To switch the preview off, set ``'preview': False`` in the ``volume_viewer``
-section of the configuration file (see :doc:`configuration`). Preview is then
-dimmed on the switch, and Live is ignored by the viewer.
+A preview is made only when the ``volume_viewer`` section of the configuration
+file names a ``preview_folder`` (see :doc:`configuration`). Without one, or
+with ``'preview': False``, Preview is dimmed on the switch, pointing at it
+says why, and Live is ignored by the viewer.
 
 A running acquisition
 ---------------------
@@ -300,6 +341,9 @@ What is on screen
     saved acquisition.
   * *Preview*, in Preview only, in the place of the acquisitions: the three
     settings of a preview (see above). Preview lists no acquisition.
+  * *Previews*, in Preview only: the preview being made and the earlier ones
+    on disk, and below them how much they take on disk against the limit,
+    with **Change** (see above).
   * *Acquisitions*. In Acquiring this is the run in progress, marked
     **Acquiring**, with the tile and plane the microscope is on. In Saved it
     is everything on disk: the acquisitions of the watched folder, newest
@@ -522,12 +566,16 @@ look for:
    word **now** moves to it.
 6. When the stage has finished, Live stops: the preview stays on screen, and
    **Follow camera** goes.
+7. The preview is saved in ``testdata/mesospim_previews`` (``--preview-folder``
+   names another place). Run the command again: the preview from before is in
+   the *Previews* list, and a click on it shows it.
 
 mesoSPIM's demo mode shows the same specimen in Live when the demo
 configuration says ``camera_parameters['demo_specimen'] = True``, as
 ``config/demo_config.py`` does. Press Live and move the stage with the arrow
 buttons; the specimen is centred where the stage reads zero. With the galvo
-amplitude at 0 the demo camera shows its simulated beam, as before.
+amplitude at 0 the demo camera shows its simulated beam, as before. The demo
+configuration saves its previews in ``D:/tmp/mesoSPIM_previews``.
 
 Then with the microscope: select ``MP_OME_Zarr_Writer`` in the
 file-naming wizard, open the Volume Viewer, and run a short acquisition list of
@@ -775,6 +823,17 @@ windows, or need a real Stop, and a script outside mesoSPIM cannot do them:
     automatic tests draw 3D without a graphics card, so how it looks and moves
     is worth seeing once on the real PC.)
 
+Checks of Preview on the microscope itself
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Preview puts the camera's frames where the stage is, so its last checks need a
+real camera, a real stage and a sample: the Live frame rate with the viewer
+closed and open, a preview and an acquisition of the same place lying on top of
+each other, a fast move, a change of zoom, two lasers, a rotation, previews
+found again after a restart, and the disk limit. They are written out, one step
+at a time, in ``mesoSPIM/test/mesospim_viewer/WINDOWS_CHECK.md`` under
+"Preview: the checks on the microscope itself".
+
 If something is wrong
 ---------------------
 
@@ -785,6 +844,12 @@ If something is wrong
   ``--window``) shows the same rehearsal in the system browser: if the browser
   draws and Qt does not, it is Qt's GPU path and not the viewer.
 * **The picture is there but dark**: press **Auto** in the channel's row.
+* **Preview is dimmed on the switch**: point at it, and it says why. Most often
+  the configuration file names no ``preview_folder`` in its ``volume_viewer``
+  section. During a run Preview cannot be chosen either.
+* **Preview shows the camera's frame and keeps nothing**: a message on the
+  picture says why. Either the preview folder cannot be written, or the
+  previews have reached their limit on disk.
 * **The menu entry says PyQtWebEngine is missing** although it is installed:
   it was installed into a different Python environment than the one mesoSPIM
   runs in. ``python -c "import PyQt5.QtWebEngineWidgets"`` from the mesoSPIM

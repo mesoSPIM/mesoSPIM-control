@@ -127,17 +127,52 @@ def viewer_settings(cfg) -> dict:
     return settings
 
 
-def preview_enabled(cfg) -> bool:
-    """Whether the Volume Viewer builds a preview while mesoSPIM's Live is on.
+# Why Preview cannot be chosen, as the viewer's switch says it when pointed at.
+PREVIEW_SWITCHED_OFF = "Preview is switched off in the configuration file ('preview': False in volume_viewer)."
+PREVIEW_NEEDS_A_FOLDER = (
+    "Preview needs a folder to save into: set 'preview_folder' in the volume_viewer section of the configuration file."
+)
 
-    It does, unless the ``volume_viewer`` section of the configuration says
-    ``'preview': False``. Then the Preview mode is shown as unavailable on the viewer's
-    switch, and Live is ignored by the viewer.
+
+def preview_settings(cfg) -> dict:
+    """What the microscope's configuration file says about the Volume Viewer's preview,
+    the picture it builds while mesoSPIM's Live is on. Three entries of the
+    ``volume_viewer`` section are read:
+
+    * ``'preview'``: ``False`` switches the preview off. Left out, it is on.
+    * ``'preview_folder'``: the folder previews are saved in. There is no default:
+      without it no preview is made.
+    * ``'preview_disk_limit_GB'``: how much all previews together may take on disk.
+      Left out, or not a positive number, it is 200. The operator can change it in the
+      viewer, and that choice is remembered in the folder.
+
+    Returns ``enabled`` (whether a preview is made), ``folder``, ``disk_limit_gb``, and
+    ``why_not``: a sentence for the operator when it is not made, else None.
     """
     section = getattr(cfg, 'volume_viewer', None)
     if not isinstance(section, dict):
-        return True
-    return section.get('preview', True) is not False
+        section = {}
+    folder = section.get('preview_folder')
+    folder = str(folder) if isinstance(folder, (str, os.PathLike)) and str(folder).strip() else None
+    limit = section.get('preview_disk_limit_GB', 200)
+    if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not limit > 0:
+        logger.warning(f"volume_viewer['preview_disk_limit_GB'] in the configuration is {limit!r}, which is not a "
+                       f"positive number of gigabytes. The Volume Viewer keeps previews up to 200 GB.")
+        limit = 200
+    why_not = None
+    if section.get('preview', True) is False:
+        why_not = PREVIEW_SWITCHED_OFF
+    elif folder is None:
+        why_not = PREVIEW_NEEDS_A_FOLDER
+    return {'enabled': why_not is None, 'folder': folder, 'disk_limit_gb': float(limit), 'why_not': why_not}
+
+
+def preview_enabled(cfg) -> bool:
+    """Whether the Volume Viewer builds a preview while mesoSPIM's Live is on: it does
+    when the configuration names a folder to save previews in and does not switch the
+    preview off (see :func:`preview_settings`). Otherwise the Preview mode is shown as
+    unavailable on the viewer's switch, and Live is ignored by the viewer."""
+    return preview_settings(cfg)['enabled']
 
 
 def webengine_available() -> bool:
@@ -185,12 +220,15 @@ def open_window(main_window, unfold_table: bool = False):
             logger.exception('The Volume Viewer could not be connected to the camera')
     # The preview is made by the feed, which outlives the window: a new window is given
     # it, and with it the Preview mode on its switch.
-    previews = getattr(getattr(main_window, 'volume_viewer_feed', None), 'previews', None)
-    if previews is not None:
-        try:
+    feed = getattr(main_window, 'volume_viewer_feed', None)
+    previews = getattr(feed, 'previews', None)
+    try:
+        if previews is not None:
             window.use_previews(previews)
-        except Exception:
-            logger.exception('The Volume Viewer could not be given the preview')
+        elif getattr(feed, 'preview_why_not', None):
+            window.no_preview(feed.preview_why_not)
+    except Exception:
+        logger.exception('The Volume Viewer could not be given the preview')
     _keep_table_map(main_window, unfold_table)
     return window
 
@@ -270,6 +308,15 @@ def close_window(main_window):
     window = getattr(main_window, 'volume_viewer_window', None)
     if window is not None:
         window.close()
+    # What the preview still holds in memory is written to disk, within a few seconds,
+    # and its writing thread is stopped.
+    previews = getattr(getattr(main_window, 'volume_viewer_feed', None), 'previews', None)
+    if previews is not None:
+        try:
+            if not previews.close():
+                logger.warning('The Volume Viewer could not write all of the last preview to disk in time.')
+        except Exception:
+            logger.exception('The Volume Viewer could not finish saving its preview')
 
 
 def time_point_of(filename: str) -> int:
@@ -644,10 +691,13 @@ class Feed(QtCore.QObject):
         self.previews = None
         self.preview_told = None
         self._preview_frame_at = -1e9
-        if preview_enabled(getattr(main_window, 'cfg', None)):
+        about = preview_settings(getattr(main_window, 'cfg', None))
+        # Why no preview is made, for the window to say on its switch; None when one is.
+        self.preview_why_not = about['why_not']
+        if about['enabled']:
             try:
                 from mesoSPIM.src.mesospim_viewer.preview import Previews
-                self.previews = Previews()
+                self.previews = Previews(folder=about['folder'], disk_limit_gb=about['disk_limit_gb'])
                 self.core.sig_position.connect(self.on_position, type=QtCore.Qt.QueuedConnection)
                 self.core.sig_zoom_in_progress.connect(self.on_zoom_in_progress, type=QtCore.Qt.QueuedConnection)
             except Exception:

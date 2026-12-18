@@ -418,6 +418,14 @@ function fitToExplored(viewer, seen) {
   if (box !== null && framing.value && framing.busy === 0) fitEverything(viewer);
 }
 
+/** The page fell behind the log of events, so it does not know which files landed or
+ * were written again meanwhile. It reads again whatever it found missing, and of a
+ * preview, whose blocks are written again and again, every block. */
+function catchUp(viewer) {
+  landedAnywhere(viewer);
+  changedIn(viewer, "running/preview-");
+}
+
 async function follow(viewer, first, aids) {
   const held = { version: -1, sequence: -1, follow: -1, stage: 0 };
   const seen = {
@@ -433,11 +441,7 @@ async function follow(viewer, first, aids) {
       if (answer.state && answer.version !== held.version) applyScene(viewer, answer, seen, aids);
       held.version = answer.version;
       // A page that fell behind the log of events reads again whatever it found missing.
-      // Of a preview, whose blocks are written again and again, it reads every block again.
-      if (answer.resync) {
-        landedAnywhere(viewer);
-        changedIn(viewer, "running/preview-");
-      }
+      if (answer.resync) catchUp(viewer);
       for (const event of answer.events ?? []) {
         if (event.type === "landed") landed(viewer, event.store, event.files);
         else if (event.type === "changed") changed(viewer, event.store, event.files);
@@ -536,6 +540,7 @@ async function main() {
     fit: () => fitEverything(viewer),
     follow: () => followAgain(viewer),
     layout: () => layoutOf(viewer),
+    catchUp: () => catchUp(viewer),
   };
   await follow(viewer, first, aids);
 }

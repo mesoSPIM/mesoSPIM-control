@@ -697,13 +697,18 @@ def preview(args) -> int:
     from .preview import Previews, Settings
 
     # A plane is kept for every depth the stage stops at, so the volume has no gaps.
-    previews = Previews(Settings(plane_um=PREVIEW_DEPTHS[2]))
+    # The preview is saved as it is made, as at the microscope, unless no folder is given.
+    folder = Path(args.preview_folder) if args.preview_folder else None
+    previews = Previews(Settings(plane_um=PREVIEW_DEPTHS[2]), folder=folder)
     laps = None if args.laps <= 0 else args.laps
+    if folder is not None:
+        print(f"previews are saved in {folder.resolve()}; {len(previews.listing())} are there from before")
 
     def drive(feed) -> None:
         previews.live_began()
         explore(feed, laps=laps, said=print)
         feed.end()
+        previews.flush()
         print("Live has stopped; the preview stays on screen.")
 
     if args.window:
@@ -717,7 +722,9 @@ def preview(args) -> int:
         window.show()
         window.use_previews(previews)
         threading.Thread(target=lambda: drive(_PreviewFeed(previews, window)), daemon=True).start()
-        return app.exec() if hasattr(app, "exec") else app.exec_()
+        code = app.exec() if hasattr(app, "exec") else app.exec_()
+        previews.close()  # what is still in memory is written, and no file is left open
+        return code
 
     from .watch import Library
 
@@ -735,6 +742,7 @@ def preview(args) -> int:
             time.sleep(1.0)
     except KeyboardInterrupt:
         view.stop()
+        previews.close()
     return 0
 
 
@@ -769,6 +777,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--laps", type=int, default=2,
         help="with --preview: how often the stage goes over all its places, with another laser each time; 0 for without end",
+    )
+    parser.add_argument(
+        "--preview-folder", default="testdata/mesospim_previews",
+        help="with --preview: where the previews are saved, and found again at the next start; '' keeps them in memory only",
     )
     args = parser.parse_args(argv)
     if args.preview:

@@ -54,7 +54,7 @@ from . import filestack
 from .landing import Landing, Progress, newest_change
 from .running import Held, RunningStack, Stack
 from .omezarr import Channel, NotAStore, NotSupported, Store, read_levels, read_store
-from .preview import MEMORY_BYTES, Changes, Preview, Previews, Reading
+from .preview import Changes, Preview, Previews, Reading
 from .server import MODES
 from .viewer import Viewer
 
@@ -129,11 +129,7 @@ RUNNING_BYTES = 1 << 30
 TABLE = "Acquisition table"
 # The layer the image data of a preview is shown in. No acquisition is listed under this name.
 PREVIEW = "Preview"
-# What the picture says when a preview kept in memory has reached its limit.
-PREVIEW_FULL = (
-    "This preview has reached {gigabytes:.0f} GB and keeps no more frames. "
-    "The camera's current frame is still shown. Press Live again to begin a new preview."
-)
+
 
 # The time index mesoSPIM writes into file names while running a time lapse:
 # 'Sample.ome.zarr' becomes 'Sample.ome_Time003.zarr'.
@@ -476,6 +472,7 @@ class Library:
         self._preview_outgoing: list[tuple[float, str]] = []
         self._preview_fit = False  # a new preview has begun: its first picture is fitted
         self._preview_said: dict | None = None
+        self._preview_told = 0  # up to which of the previews' own messages the operator was told
         # Where the camera looks now, as the microscope last said (camera): x and y from
         # low to high and the depth z, in micrometres.
         self._camera: dict | None = None
@@ -603,29 +600,67 @@ class Library:
             self._offer()
 
     def set_preview(self, settings: dict) -> None:
-        """The operator changed a setting in the panel's Preview box (``keep_s``,
-        ``plane_um``, ``detail``; see ``preview.Settings``)."""
+        """The operator changed something in the panel's Preview boxes.
+
+        A setting of a preview (``keep_s``, ``plane_um``, ``detail``; see
+        ``preview.Settings``); the limit for all previews on disk (``disk_limit_GB``);
+        a preview of the list to look at (``select``, by its name); or an earlier
+        preview to remove from disk (``remove``)."""
         with self._in_turn():
             if self._closed or self.previews is None:
                 return
-            self.previews.set(**settings)
+            previews = self.previews
+            previews.set(**settings)
+            limit = settings.get("disk_limit_GB")
+            if isinstance(limit, (int, float)) and not isinstance(limit, bool) and limit > 0:
+                previews.set_limit(limit)
+            before = previews.shown
+            if isinstance(settings.get("remove"), str):
+                previews.remove(settings["remove"])
+            if isinstance(settings.get("select"), str):
+                previews.select(settings["select"])
+            if previews.shown is not before:
+                # Another preview is looked at: it takes the other's place on the picture,
+                # and the view goes to all of it.
+                self._take_preview_off()
+                self._preview_shown = None
+                self._preview_fit = True
+                if self.mode == "preview":
+                    self._put_preview_on()
+                    self._outline()
+                    self._point(self.clock())
             self._say_preview()
 
     def _say_preview(self) -> None:
-        """Tell the panel what its Preview box shows: the settings as they stand, the
-        laser that is on the camera, and whether Live is on."""
+        """Tell the panel what its Preview boxes show: the settings as they stand, the
+        laser that is on the camera, whether Live is on, the list of previews, and how
+        much they take on disk. Anything the previews have to tell the operator (that
+        they cannot be saved, say) is put on the picture."""
         previews = self.previews
         if previews is None:
             return
+        count, sentence = previews.said
+        if count != self._preview_told:
+            self._preview_told = count
+            self.viewer.say(sentence)
         settings = previews.settings
         current = previews.current
+        listed = previews.listing()
+        for one in listed:
+            # To the megabyte, which is as fine as the panel says it.
+            one["bytes"] = int(round(one["bytes"], -6))
         said = {
             "keep_s": settings.keep_s,
             "plane_um": settings.plane_um,
             "detail": settings.detail,
             "live": self._preview_live,
             "on_camera": current.on_camera if (current is not None and self._preview_live) else None,
+            "list": listed,
         }
+        on_disk = previews.on_disk()
+        if on_disk is not None:
+            said["on_disk"] = int(round(on_disk[0], -6))
+            said["limit"] = on_disk[1]
         if said != self._preview_said:
             self._preview_said = said
             self.viewer.preview(said)
@@ -705,9 +740,7 @@ class Library:
             # Another preview: what the page has of the one before is let go.
             self._take_preview_off()
             self._preview_fit = True
-        if changes.full:
-            self.viewer.say(PREVIEW_FULL.format(gigabytes=MEMORY_BYTES / 2**30))
-        if changes.lasers or changes.began:
+        if changes.lasers or changes.began or changes.said:
             self._say_preview()
         if self.mode != "preview":
             return  # made all the same, and shown when the window is in Preview again
@@ -725,9 +758,11 @@ class Library:
         blocks are numbered from another corner, so the page is given it again under a
         new name, and the earlier one stays until the new one's picture is up.
         """
-        preview = self.previews.current if self.previews is not None else None
-        if preview is None or self.previews.beginning:
+        preview = self.previews.shown if self.previews is not None else None
+        if preview is None or (self.previews.beginning and preview is self.previews.current):
             return  # none yet, or Live has just begun and the new one has no frame yet
+        if preview is not self.previews.current:
+            changes = None  # what changed is of the preview being made, which is not the one looked at
         if preview is not self._preview_shown:
             self._take_preview_off()
             self._preview_shown = preview
@@ -736,8 +771,8 @@ class Library:
         added = False
         for laser, held in list(preview.lasers.items()):
             for which, store in (("kept", held.kept), ("now", held.now)):
-                if store.low is None:
-                    continue  # nothing was written into it yet
+                if store is None or store.low is None:
+                    continue  # nothing was written into it yet; an earlier preview has no current frame
                 on = self._preview_on.get((laser, which))
                 if on is not None and on[1] == store.revision:
                     files = changes.files.get((laser, which)) if changes is not None else None
@@ -1142,6 +1177,7 @@ class Library:
                 return
             self._open_from_files(now)
             self._hand_over(now)
+            self._say_preview()  # the list of previews and their size on disk
             overviews = [(dataset, self._wants_overview(dataset, now)) for dataset in self.datasets]
         for dataset, wanted in overviews:
             # Outside the library's turn: making one reads the tiles' descriptions.
@@ -1991,7 +2027,8 @@ class Library:
             # for as long as Live is on.
             self._newest = None
             camera = self._camera
-            if self._preview_live and camera is not None and self._preview_on:
+            current = self.previews.current if self.previews is not None else None
+            if self._preview_live and camera is not None and self._preview_on and self._preview_shown is current:
                 self.viewer.look_at_newest(
                     x=(camera["x"][0] + camera["x"][1]) / 2, y=(camera["y"][0] + camera["y"][1]) / 2, z=camera["z"]
                 )

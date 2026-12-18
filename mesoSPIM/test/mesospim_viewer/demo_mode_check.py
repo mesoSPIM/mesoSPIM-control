@@ -12,13 +12,18 @@ What to expect (PREVIEW_MODE_PLAN.md, section 4.1):
 
 - the window opens in Saved, and a snap leaves it there;
 - Live takes it to Preview, where the camera's frame is drawn and a frame is kept,
-  and it stays in Preview when Live is stopped;
+  and it stays in Preview when Live is stopped. The preview is saved in
+  ``<the folder>/previews`` and is listed again at the end, as at the next start;
 - a run takes it to Acquiring, where the run is the only entry;
 - Saved chosen by hand during the run lists what is on disk, and Acquiring chosen
   again shows the run;
 - when the run ends the window goes to Saved, showing that run;
 - a time lapse stays in Acquiring between its time points, also across a snap, and
   goes to Saved after its last time point.
+
+It also prints the Live frame rate of the demo camera with the viewer closed and with
+it open. The two should agree. (The real comparison is made on a microscope, with the
+real camera; WINDOWS_CHECK.md says how.)
 
 It takes about four minutes and leaves a few small TIFF files in the folder. A window
 is on screen while it works; leave it alone.
@@ -56,6 +61,8 @@ def main(argv: list[str]) -> int:
     cfg = load_config_from_file(os.path.join(package_directory, "config", "demo_config.py"))
     cfg.startup["folder"] = str(out) + "/"
     cfg.startup["snap_folder"] = str(out) + "/"
+    # Previews are saved beside the runs, not where the demo configuration says.
+    cfg.volume_viewer = {"preview": True, "preview_folder": str(out / "previews"), "preview_disk_limit_GB": 5}
     # Before any QApplication, as mesoSPIM_Control.py does: Qt allows its web view,
     # which the Volume Viewer is drawn with, to be set up only then.
     from mesoSPIM.src import mesoSPIM_VolumeViewer
@@ -125,8 +132,21 @@ def main(argv: list[str]) -> int:
         row["z_start"], row["z_end"], row["z_step"] = 0, (planes - 1) * 10, 10
         row["planes"] = planes
 
+    def live_rate(seconds: float) -> float:
+        """How many frames a second the camera delivers in Live, counted over ``seconds``."""
+        camera = ex.core.camera_worker
+        first, began = camera.live_image_count, time.monotonic()
+        spin(seconds)
+        return (camera.live_image_count - first) / (time.monotonic() - began)
+
     def steps() -> None:
         spin(6)
+        # Before the viewer exists: how fast Live is on its own, to compare with later.
+        ex.run_live()
+        spin(3)
+        alone = live_rate(10)
+        ex.sig_state_request.emit({"state": "idle"})
+        spin(3)
         mesoSPIM_VolumeViewer.open_window(ex)
         spin(6)
         note("the window is opened and nothing is happening")
@@ -138,6 +158,9 @@ def main(argv: list[str]) -> int:
         ex.run_live()
         spin(5)
         note("Live is on")
+        watched = live_rate(10)
+        print(f"  the Live frame rate of the demo camera: {alone:.2f} a second with the viewer closed, "
+              f"{watched:.2f} with it open and a preview being made", flush=True)
         # The stage is moved a little, as an operator would: another plane to keep.
         ex.sig_move_relative.emit({"z_rel": 100})
         spin(4)
@@ -190,9 +213,16 @@ def main(argv: list[str]) -> int:
         traceback.print_exc()
     print("dialogs that would have been shown:", said[:8])
     try:
-        ex.volume_viewer_window.close()
+        # As File > Exit does: the window is closed, and what the preview still holds
+        # in memory is written to disk.
+        mesoSPIM_VolumeViewer.close_window(ex)
+        from mesoSPIM.src.mesospim_viewer.preview import Previews
+
+        found = Previews(folder=out / "previews").listing()
+        print("previews found on disk, as at the next start:",
+              [(one["name"], one["lasers"], f"{one['bytes'] / 1e6:.0f} MB") for one in found], flush=True)
     except Exception:  # noqa: BLE001
-        pass
+        traceback.print_exc()
     spin(1)
     # mesoSPIM's worker threads do not end by themselves: the process is ended here.
     os._exit(0)

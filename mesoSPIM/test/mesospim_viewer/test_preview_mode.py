@@ -93,7 +93,7 @@ def test_preview_cannot_be_chosen_until_the_window_is_given_what_makes_previews(
     assert library.mode == "saved", "and pressing Live changes nothing either"
     previewing(library)
     assert modes(view) == {"mode": "saved", "microscope": "saved", "available": ["preview", "saved"]}
-    assert said(view) == {"keep_s": 1.0, "plane_um": 10.0, "detail": 4, "live": False, "on_camera": None}
+    assert said(view) == {"keep_s": 1.0, "plane_um": 10.0, "detail": 4, "live": False, "on_camera": None, "list": []}
     library.choose("preview")
     assert modes(view)["mode"] == "preview" and modes(view)["microscope"] == "saved", "chosen by hand, before any Live"
     assert view.layers == [], "no preview yet: nothing is drawn"
@@ -353,10 +353,13 @@ def a_live_feed(window, previews=None, **core) -> SimpleNamespace:
 
 
 def test_the_configuration_can_switch_the_preview_off():
-    assert preview_enabled(None) is True and preview_enabled(SimpleNamespace()) is True
-    assert preview_enabled(SimpleNamespace(volume_viewer={"gpu_memory_MB": 4000})) is True
-    assert preview_enabled(SimpleNamespace(volume_viewer={"preview": True})) is True
-    assert preview_enabled(SimpleNamespace(volume_viewer={"preview": False})) is False
+    folder = {"preview_folder": "D:/mesoSPIM_previews"}
+    assert preview_enabled(SimpleNamespace(volume_viewer=folder)) is True
+    assert preview_enabled(SimpleNamespace(volume_viewer={**folder, "preview": True, "gpu_memory_MB": 4000})) is True
+    assert preview_enabled(SimpleNamespace(volume_viewer={**folder, "preview": False})) is False
+    # Without a folder to save into no preview is made (test_preview_disk.py has the rest).
+    assert preview_enabled(None) is False and preview_enabled(SimpleNamespace()) is False
+    assert preview_enabled(SimpleNamespace(volume_viewer={"preview": True})) is False
 
 
 def test_pressing_live_begins_a_preview_and_a_snap_or_an_alignment_mode_begins_none():
@@ -687,6 +690,38 @@ def test_a_block_that_is_written_again_is_redrawn_without_the_picture_going_blan
     assert blocks["blank"] == 0, f"and each stayed until its new copy was there, in the same breath: {blocks}"
     assert lit[-1] > 1.5 * before, "and what is drawn now is the newer frame, whole"
     assert previews.kept >= 2, "the kept frame was written over as well, not only the current one"
+    assert not errors, errors
+
+
+def test_a_page_that_fell_behind_reads_every_block_of_the_preview_again(pages, viewers):
+    """The page hears which blocks were written again from a log of the last few hundred
+    events. One that fell further behind than that cannot know, and reads them all again."""
+    view = viewers(ui="simple")
+    library = Library(view)
+    previews = Previews()
+    library.use_previews(previews)
+    page, errors = pages.open(view.start(), width=1100, height=700)
+    place = (0.0, -500.0, -500.0)
+    whole = specimen.frame_at(place, SHAPE, PIXEL, "488")
+    half = whole.copy()
+    half[:, SHAPE[1] // 2 :] = 110
+    previews.live_began()
+    library.begin_preview()
+    really_live(library, previews, place, frame=half, seconds=2.0)
+    previews.live_ended()
+    library.end_preview()
+    pages.drawn(page, layers=1)
+    before = until(lambda: page.evaluate(PICTURE)["lit"], lambda lit: lit > 100)
+    # Both stores are written again, and nobody tells the page: as if it had missed it.
+    laser = previews.current.lasers["488"]
+    at = laser.kept.index(place)
+    laser.kept.write(whole, at)
+    laser.now.write(whole, at)
+    time.sleep(1.0)
+    assert page.evaluate(PICTURE)["lit"] < 1.2 * before, "the page still draws what it had read"
+    page.evaluate("() => window.mesospim.catchUp()")
+    after = until(lambda: page.evaluate(PICTURE)["lit"], lambda lit: lit > 1.5 * before)
+    assert after > 1.5 * before, "caught up: every block was read again"
     assert not errors, errors
 
 

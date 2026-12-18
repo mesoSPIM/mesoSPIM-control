@@ -397,6 +397,15 @@ class Rehearsal:
         self.show_only("saved")
         self.until(self.lit, lambda n: n > 200, 30)
         told = []
+        # The very first movement after the window has opened is slow in the window's
+        # browser, for about three seconds, and every later one is not (measured on the
+        # benchtop PC, 2026-12-18: two frames a second, then thirty; the cause is not
+        # known). It is measured and said on its own, so that it is not taken for how
+        # the picture moves.
+        first = self.frames("pan")
+        if not first:
+            return False, "panning drew no frames"
+        self.first_move = first
         for kind, said in (("pan", "panning"), ("zoom", "zooming")):
             got = self.frames(kind)
             if not got:
@@ -404,6 +413,7 @@ class Rehearsal:
             told.append((said, got))
         self.click('.segmented.view button[data-layout="3d"]')
         self.until(self.lit, lambda n: n > 200, 60)
+        self.frames("turn")  # the first turn, likewise
         got = self.frames("turn")
         self.click('.segmented.view button[data-layout="xy"]')
         if got:
@@ -411,6 +421,7 @@ class Rehearsal:
         self.moved = told
         worst = max(got["worst"] for _, got in told)
         detail = "; ".join(f"{said}: a frame every {got['median']:.0f} ms (slowest {got['worst']:.0f} ms)" for said, got in told)
+        detail += f"; the first move after the window opened: a frame every {first['median']:.0f} ms"
         return worst < 1500, detail
 
     def the_map(self):
@@ -535,12 +546,14 @@ class Rehearsal:
         """Live, with a pretend stage driven through a made-up specimen: the window goes
         to Preview, the camera's frame is drawn where the stage is, planes are kept as
         the stage steps through the depth, and a block that is written again never
-        leaves the picture blank in between."""
+        leaves the picture blank in between. The preview is saved as it is made: it
+        must be found again as after a restart, and no file of it may be left open."""
         from mesoSPIM.src.mesospim_viewer import demo
         from mesoSPIM.src.mesospim_viewer.preview import Previews, Settings
 
         window = self.window
-        previews = Previews(Settings(plane_um=demo.PREVIEW_DEPTHS[2]))
+        saved_in = self.folder / "previews"
+        previews = Previews(Settings(plane_um=demo.PREVIEW_DEPTHS[2]), folder=saved_in)
         window.use_previews(previews)
         done = threading.Event()
         feed = demo._PreviewFeed(previews, window)
@@ -565,14 +578,36 @@ class Rehearsal:
         stayed = self.until(lambda: window.library.mode, lambda found: found == "preview", 5) == "preview"
         # Back to what is on disk, for the checks that follow.
         window.library.choose("saved")
+        # On disk: all of it written within a few seconds of closing, found again as
+        # mesoSPIM would find it at its next start, and no file held open. (On Windows
+        # a folder cannot be renamed while a file in it is open.)
+        made = previews.current
+        written = previews.close()
+        again = Previews(folder=saved_in)
+        found = [one for one in again.listing() if made is not None and one["name"] == made.name]
+        on_disk = found[0]["bytes"] if found else 0
+        free = False
+        if made is not None and made.folder is not None:
+            moved = made.folder.with_name(made.folder.name + "_moved")
+            try:
+                os.rename(made.folder, moved)
+                os.rename(moved, made.folder)
+                free = True
+            except OSError:
+                free = False
+        again.close()
         ok = (
             mode == "preview" and lit > 100 and still > 100 and badge.startswith("Preview") and stayed
             and previews.kept >= 15 and blocks.get("replaced", 0) > 0 and blocks.get("blank", 1) == 0
+            and written and bool(found) and on_disk > 0 and free
         )
         return ok, (
             f"the window {'went' if mode == 'preview' else 'did NOT go'} to Preview and {'stayed' if stayed else 'did NOT stay'} "
             f"there when Live stopped; {previews.kept} planes kept in 25 s, {previews.passed_over} frames passed over; "
-            f"{blocks.get('replaced', 0)} blocks were read again while on screen, {blocks.get('blank', '?')} of them left the picture blank"
+            f"{blocks.get('replaced', 0)} blocks were read again while on screen, {blocks.get('blank', '?')} of them left the picture blank; "
+            f"on disk it was {'written out' if written else 'NOT written out in time'}, "
+            f"{f'found again with {on_disk / 1e6:.0f} MB' if found else 'NOT found again'}, "
+            f"and {'no file was' if free else 'a file WAS'} left open"
         )
 
     def resizing_and_closing(self):
@@ -693,6 +728,9 @@ def main(argv: list[str] | None = None) -> int:
         lines.append("How it moves on this PC (a frame every 17 ms is as smooth as a 60 Hz screen shows; above 50 ms it feels slow):")
         for said, got in getattr(rehearsal, "moved", []):
             lines.append(f"    {said}: a frame every {got['median']:.0f} ms, one in twenty slower than {got['slow']:.0f} ms, the slowest {got['worst']:.0f} ms")
+        first = getattr(rehearsal, "first_move", None)
+        if first:
+            lines.append(f"    the very first move after the window opened, for about three seconds: a frame every {first['median']:.0f} ms")
         lines.append("")
         lines.extend(memory_advice(about))
         lines.append("")

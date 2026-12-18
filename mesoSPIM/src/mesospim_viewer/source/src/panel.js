@@ -173,7 +173,9 @@ function modeSwitch(post) {
       button.classList.toggle("microscope", modes.microscope === mode);
       // The mode on screen is never dimmed, whatever else is said about it.
       button.disabled = !on && !available.includes(mode);
-      button.title = button.disabled ? unavailable : title;
+      // Why Preview cannot be chosen is Python's to say, when it is not a run going on.
+      const why = mode === "preview" && modes.microscope !== "acquiring" && ui.preview_off ? ui.preview_off : unavailable;
+      button.title = button.disabled ? why : title;
     }
   };
   row.setUi({});
@@ -247,6 +249,141 @@ function previewCard(post) {
     plane.set(about.plane_um);
     for (const [value, button] of details) button.classList.toggle("on", value === about.detail);
     detailReading.textContent = `1 pixel in ${about.detail}`;
+  };
+  card.setUi({});
+  return card;
+}
+
+// -- the list of previews: the one being made, and the earlier ones on disk -------------------
+//
+// Built like the list of acquisitions, but only one preview is shown at a time, so a
+// click on an entry chooses it. The one being made (or made last) is marked "Now". An
+// earlier one can be removed from disk. Below the list: how much all of them take on
+// disk against the limit, which the operator can change.
+
+/** A size on disk in words: "350 MB", "1.2 GB". */
+function sizeWords(bytes) {
+  if (!(bytes > 0)) return "0 MB";
+  if (bytes < 1e9) return `${Math.max(1, Math.round(bytes / 1e6))} MB`;
+  return `${(bytes / 1e9).toFixed(bytes < 1e10 ? 1 : 0)} GB`;
+}
+
+/** When a preview began, as "2026-12-17 14:20:05": the same on every computer. */
+function startWords(seconds) {
+  const at = new Date(seconds * 1000);
+  const two = (value) => String(value).padStart(2, "0");
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}:${two(at.getSeconds())}`;
+}
+
+function previewsCard(post) {
+  const card = element("section", "card previews");
+  const head = cardHead("Previews");
+  const count = element("span", "count", "");
+  head.appendChild(count);
+  const list = element("div", "list");
+  // How much they take on disk, against the limit.
+  const disk = element("div", "disk");
+  const said = element("div", "row labelled");
+  const total = element("span", "reading", "");
+  const change = textButton("Change", "change", "Change how much all previews together may take on disk");
+  said.append(element("span", "label", "On disk"), total, change);
+  const bar = element("div", "bar");
+  const fill = element("div", "fill");
+  bar.appendChild(fill);
+  const setting = element("div", "row labelled limit");
+  setting.hidden = true;
+  const input = document.createElement("input");
+  input.type = "number";
+  input.min = "1";
+  input.step = "1";
+  input.title = "The limit for all previews together, in gigabytes";
+  const set = textButton("Set", "set", "Use this limit from now on");
+  setting.append(element("span", "label", "Limit (GB)"), input, set);
+  disk.append(said, bar, setting);
+  card.append(head, list, disk);
+  let limit = 0;
+  change.addEventListener("click", () => {
+    setting.hidden = !setting.hidden;
+    if (!setting.hidden) {
+      input.value = String(Math.round(limit / 1e9));
+      input.focus();
+    }
+  });
+  const choose = () => {
+    const gigabytes = Number(input.value);
+    if (gigabytes >= 1) post("/api/preview", { disk_limit_GB: gigabytes });
+    setting.hidden = true;
+  };
+  set.addEventListener("click", choose);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") choose();
+    if (event.key === "Escape") setting.hidden = true;
+  });
+  let drawn = null; // the list as it was last given, to tell a new one from the same again
+  const draw = (entries) => {
+    list.replaceChildren();
+    for (const entry of entries) {
+      const box = element("div", "preview-entry");
+      box.dataset.name = entry.name;
+      box.classList.toggle("shown", entry.shown === true);
+      box.setAttribute("role", "radio");
+      box.setAttribute("aria-checked", String(entry.shown === true));
+      box.title = entry.shown ? "This preview is on the picture" : "Show this preview";
+      const top = element("div", "row");
+      top.append(element("span", "dot"), element("span", "name", startWords(entry.started)));
+      if (entry.now) top.appendChild(element("span", "badge now", "Now"));
+      else {
+        // Removing deletes the preview from disk, so it is asked for twice: the first
+        // press turns the button into the question, the second within a few seconds answers it.
+        const remove = iconButton("close", "Remove this preview from disk");
+        remove.classList.add("remove");
+        let asked = null;
+        remove.addEventListener("click", (event) => {
+          event.stopPropagation();
+          if (asked === null) {
+            remove.classList.add("sure");
+            remove.textContent = "Delete?";
+            remove.title = "Press again to delete this preview from disk";
+            asked = setTimeout(() => {
+              asked = null;
+              remove.classList.remove("sure");
+              remove.innerHTML = ICONS.close;
+              remove.title = "Remove this preview from disk";
+            }, 4000);
+            return;
+          }
+          clearTimeout(asked);
+          post("/api/preview", { remove: entry.name });
+        });
+        top.appendChild(remove);
+      }
+      const lasers = Array.isArray(entry.lasers) && entry.lasers.length ? entry.lasers.join(", ") : "nothing kept yet";
+      box.append(top, element("div", "sub", `${lasers}${SEPARATOR}${sizeWords(entry.bytes)}`));
+      box.addEventListener("click", () => {
+        if (!entry.shown) post("/api/preview", { select: entry.name });
+      });
+      list.appendChild(box);
+    }
+  };
+  card.setUi = (ui) => {
+    const about = ui.preview;
+    const entries = Array.isArray(about?.list) ? about.list : [];
+    card.hidden = !about || ui.modes?.mode !== "preview" || entries.length === 0;
+    if (card.hidden) return;
+    count.textContent = String(entries.length);
+    const given = JSON.stringify(entries);
+    if (given !== drawn) {
+      drawn = given;
+      draw(entries);
+    }
+    // Previews held in memory only have nothing on disk to say.
+    disk.hidden = !(about.limit > 0);
+    if (disk.hidden) return;
+    limit = about.limit;
+    const used = about.on_disk ?? 0;
+    total.textContent = `${(used / 1e9).toFixed(used < 1e10 ? 1 : 0)} of ${Math.round(limit / 1e9)} GB`;
+    fill.style.width = `${Math.min(100, Math.round((used / limit) * 100))}%`;
+    bar.classList.toggle("nearly", used > 0.9 * limit);
   };
   card.setUi({});
   return card;
@@ -1496,7 +1633,7 @@ class ControlPanel extends SidePanel {
     head.append(element("span", "title", "Volume Viewer"), parts.load, fold);
     // The volume view's own controls come before the channels: they are what was asked
     // for when 3D was chosen, and below the channels they were off the bottom of the window.
-    body.append(head, parts.modes, parts.preview, parts.acquisitions, parts.volume, parts.channels);
+    body.append(head, parts.modes, parts.preview, parts.previews, parts.acquisitions, parts.volume, parts.channels);
     this.addBody(body);
   }
 }
@@ -1512,6 +1649,7 @@ export function mountPanel(viewer, { fit, follow, framing, following, acquiring,
     load: loadButtons(post),
     modes: modeSwitch(post),
     preview: previewCard(post),
+    previews: previewsCard(post),
     acquisitions: acquisitionsCard(viewer, post),
     channels: channelsCard(viewer, contrast),
     volume: volumeCard(viewer, fit),
@@ -1616,6 +1754,7 @@ export function mountPanel(viewer, { fit, follow, framing, following, acquiring,
       parts.load.setUi(ui);
       parts.modes.setUi(ui);
       parts.preview.setUi(ui);
+      parts.previews.setUi(ui);
       explored.mode = ui.modes?.mode ?? null;
       reflectExplored();
       parts.channels.setUi(ui);

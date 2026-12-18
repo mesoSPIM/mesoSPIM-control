@@ -772,15 +772,20 @@ class ViewServer(ThreadingHTTPServer):
             listener(payload["mode"])
 
     def preview_reported(self, payload: object) -> None:
-        """The operator changed a setting in the panel's Preview box. Only the three
-        settings there are, each as a number, are passed on."""
+        """The operator changed something in the panel's Preview boxes. Only what there
+        is to change is passed on: the three settings and the disk limit, each as a
+        number, and the name of a preview to look at (``select``) or to remove."""
         if not isinstance(payload, dict):
             return
         settings = {
             name: payload[name]
-            for name in ("keep_s", "plane_um", "detail")
+            for name in ("keep_s", "plane_um", "detail", "disk_limit_GB")
             if isinstance(payload.get(name), (int, float)) and not isinstance(payload.get(name), bool)
         }
+        for name in ("select", "remove"):
+            # A preview is named by its folder, which is a time: nothing with a path in it.
+            if isinstance(payload.get(name), str) and plain_path(payload[name]) and "/" not in payload[name]:
+                settings[name] = payload[name]
         if not settings:
             return
         for listener in list(self.preview_listeners):

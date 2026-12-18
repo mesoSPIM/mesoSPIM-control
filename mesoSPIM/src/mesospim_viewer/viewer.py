@@ -830,6 +830,13 @@ class Viewer:
         assert self._server is not None
         self._server.scene.dress(preview=dict(about) if about else None)
 
+    def no_preview(self, why: str | None) -> None:
+        """Say why no preview can be made, as a sentence: the panel's switch says it
+        when the dimmed Preview button is pointed at. None when one can be made."""
+        self.start()
+        assert self._server is not None
+        self._server.scene.dress(preview_off=str(why) if why else None)
+
     def on_preview(self, listener: Callable[[dict], None]) -> None:
         """Hear the operator change a setting in the panel's Preview box:
         ``listener(settings)``, with the settings that changed by name (``keep_s``,

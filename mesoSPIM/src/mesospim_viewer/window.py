@@ -232,6 +232,10 @@ def make_window_class():
             The Preview mode can be chosen from then on (see :meth:`Library.use_previews`)."""
             self._later(lambda: self.library.use_previews(previews))
 
+        def no_preview(self, why: str) -> None:
+            """No preview is made on this microscope, and why (see :meth:`Viewer.no_preview`)."""
+            self.viewer.no_preview(why)
+
         def begin_preview(self, previews=None) -> None:
             """The operator pressed Live: a new preview begins (see :meth:`Library.begin_preview`)."""
             self._later(lambda: self.library.begin_preview(previews))

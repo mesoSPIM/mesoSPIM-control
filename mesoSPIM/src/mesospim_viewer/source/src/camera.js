@@ -231,6 +231,13 @@ function fitCamera(viewer) {
   if (layoutOf(viewer) === "3d" && depth !== undefined && extent(depth) !== null && centred) {
     const [low, high] = span(depth);
     moveQuietly(viewer, depth, (low + high) / 2);
+  } else if (depth !== undefined && centred && Array.isArray(fitBox?.[space.names[depth]]) && extent(depth) !== null) {
+    // The flat view of a preview: its store has room for many more depths than were
+    // explored, and the engine starts in the middle of them all, where there may be
+    // nothing. A view that is outside the explored depths goes to the middle one.
+    const [low, high] = span(depth);
+    const at = position.value[depth];
+    if (at < low - 0.5 || at > high - 0.5) moveQuietly(viewer, depth, Math.floor((low + high) / 2));
   }
   return fit > 0 || boxFit > 0;
 }

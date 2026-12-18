@@ -26,3 +26,12 @@ startup.update({
 # shows another part of it. This is for trying the Volume Viewer's preview without a
 # microscope. Set it to False to get the moving stripes back.
 camera_parameters['demo_specimen'] = True
+
+# The Volume Viewer builds a preview while Live is on, and saves it here. Without a
+# 'preview_folder' no preview is made. 'preview_disk_limit_GB' is how much all previews
+# together may take; over it the oldest is removed.
+volume_viewer = {
+    'preview': True,
+    'preview_folder': 'D:/tmp/mesoSPIM_previews',
+    'preview_disk_limit_GB': 200,
+}
