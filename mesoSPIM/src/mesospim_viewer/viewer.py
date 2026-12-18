@@ -482,32 +482,37 @@ class Viewer:
 
     # -- stacks shown from memory while they are acquired --------------------------
 
-    def add_running(self, layer: str, source, channel: Channel, *, visible: bool = True) -> str:
+    def add_running(self, layer: str, source, channel: Channel, *, visible: bool = True, kind: str = "running") -> str:
         """Show a stack that is being acquired, from memory, and return the running stack's name.
 
         ``source`` answers ``read(path)`` with the bytes of a small zarr store
         (``running.RunningStack``); it joins the layer's channel called
         ``channel.label`` as one more source. Planes are announced with
         :meth:`running_landed` as they arrive.
+
+        The image data of a preview is shown the same way (``preview.Reading``), with
+        ``kind="preview"``: its name then begins with ``preview-``, by which the page
+        knows that its blocks may be written again (:meth:`running_changed`).
         """
         self.start()
         assert self._server is not None
         with self._lock:
             self._running += 1
-            name = f"running-{self._running}"
+            name = f"{kind}-{self._running}"
             self._server.running[name] = source
             held = self._layers.get(layer)
             if held is None:
                 held = self._layers[layer] = Layer(name=layer, visible=visible)
-            stack = getattr(source, "stack", None)
+            # A running stack says these of the stack it holds; a preview of itself.
+            about = getattr(source, "stack", None) or source
             held.running.append(
                 Running(
                     id=name,
                     url=f"{self._server.url}running/{name}/|zarr2:",
                     channel=channel,
-                    index=getattr(stack, "channel_index", 0),
-                    voxel_um=getattr(stack, "voxel_um", None),
-                    times=int(getattr(stack, "time_point", 0)) + 1,
+                    index=getattr(about, "channel_index", 0),
+                    voxel_um=getattr(about, "voxel_um", None),
+                    times=int(getattr(about, "time_point", 0)) + 1,
                 )
             )
             self._publish()
@@ -517,6 +522,14 @@ class Viewer:
         """Say that planes of a running stack have arrived (their chunk files inside its store)."""
         if self._server is not None and files:
             self._server.scene.emit({"type": "landed", "store": f"running/{name}", "files": list(files)})
+
+    def running_changed(self, name: str, files: list[str]) -> None:
+        """Say that blocks of a store shown from memory were written again (their chunk
+        files inside the store), or are gone. The page reads exactly those once more,
+        and keeps showing what it has of each until the new one is there, so nothing
+        goes blank in between. This is how a preview is kept up to date."""
+        if files and self._server is not None:
+            self._server.scene.emit({"type": "changed", "store": f"running/{name}", "files": list(files)})
 
     def retire_running(self, name: str) -> None:
         """Say that the stack a running stack holds is on disk now: the page takes the

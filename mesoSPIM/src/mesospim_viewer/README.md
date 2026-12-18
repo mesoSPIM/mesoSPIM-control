@@ -437,6 +437,10 @@ Python:
   second, and turns the answer into how many planes of each stack are complete.
 - `running.py` is the stack being acquired, held in memory and read by the page
   as a small zarr store.
+- `preview.py` and `specimen.py` are the first pieces of the Preview mode: the
+  store a preview's frames are kept in, the rule for which frames are kept, and
+  a made-up specimen for rehearsing it. They are tested, and not connected to
+  the window yet (see `PREVIEW_MODE_PROGRESS.md` in the repository root).
 - `watch.py` is the window without the window: `Library` holds the list of
   acquisitions and keeps a viewer in line with it and with the disk. Tested
   without Qt.

@@ -53,6 +53,12 @@ short, do these first.
   frame times in the rehearsal's report.
 - **A run saved as TIFF and one as HDF5**, opened in the viewer: do
   neighbouring tiles lie where they should?
+- **The three modes against mesoSPIM itself.** One command starts mesoSPIM in
+  demo mode, does a snap, Live, a run and a time lapse, and prints which mode
+  the viewer is in after each:
+  `python -m mesoSPIM.test.mesospim_viewer.demo_mode_check <a folder to save into>`.
+  It passed on Linux and has not been run on Windows yet. What to expect is at
+  the top of that file.
 - **The box and the outlines in 3D** (check 18). They were built and tested
   in a current browser that draws 3D without a graphics card. On the PC, see
   that they are there in the real window, that the blue outline follows the
