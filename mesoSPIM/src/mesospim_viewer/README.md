@@ -51,10 +51,24 @@ camera's frames -- the window started on its own, watching a folder another
 program writes -- a tile fills in slab by slab, and zoomed far out about when
 it is finished. `demo --live --from-disk` shows the difference.)
 
-**Live.** While the microscope acquires, the view sits on the newest plane,
-and the *Live* button at the top left says so. Stepping through depth or time
-by hand leaves the view where the operator put it and turns the button into
-*Back to live*.
+**Three modes.** The window is always in one of them, and the switch at the
+top of the panel says which. *Acquiring* holds the run in progress and nothing
+else; *Saved* holds everything on disk; *Preview* is on the switch and not
+built yet. The window goes to Acquiring when a run starts and to Saved when it
+ends, and the operator can choose a mode by hand. `Library` keeps one list of
+acquisitions all the same. A mode only decides which of them are listed and
+drawn: one that is drawn but belongs to another mode is taken off the picture
+and remembered, and put back when the window returns to its mode. A run that
+is off the picture is still followed, so it is complete when the operator
+comes back to it. Changing the mode leaves the view where it is: the page
+notes the view in micrometres before the picture changes and goes back to it
+once the new picture is up (`main.js`, `camera.js`).
+
+**Follow camera.** While the microscope acquires, the view sits on the newest
+plane, and the *Follow camera* button at the top left says so. Stepping
+through depth or time by hand leaves the view where the operator put it and
+turns the button into *Back to camera*. Beside it a badge says *Acquiring*,
+and the tile and plane the microscope is on.
 
 **Fit.** Until the operator pans or zooms, the view frames everything shown,
 again after every tile that lands. After that it is theirs, and a *Fit* button
@@ -389,6 +403,7 @@ Viewer.landed / running_landed    --->      events: files that landed; exactly t
 Viewer.look_at_newest             --->      where the newest plane is (camera.js)
 Viewer.look_at / fit              --->      camera, applied once the sources settled
 Viewer.offer                      --->      the panel's list of acquisitions
+Viewer.modes                      --->      the mode on screen, for the switch
 Viewer.stage / aids               --->      where the camera looks (the maps), and the box and
                                             outlines in the picture (aids.js, tilemap.js)
 Viewer.say                        --->      a message on the picture
@@ -396,6 +411,7 @@ Viewer.position, on_view          <---    POST /api/view   (camera, debounced)
 Viewer.on_pick                    <---    POST /api/pick   (a double-click)
 Viewer.on_show, on_remove         <---    POST /api/show, /api/remove (the list)
 Viewer.on_open                    <---    POST /api/open   (the list's folder button)
+Viewer.on_mode                    <---    POST /api/mode   (the switch: Preview, Acquiring, Saved)
                                           GET  /data/<key>/...   (store bytes)
                                           GET  /running/<name>/... (a stack held in memory)
 ```

@@ -30,7 +30,7 @@ from typing import Callable
 
 from .memory import ENGINE_GPU_MB, ENGINE_SYSTEM_MB, card_mb, system_mb
 from .omezarr import Channel, Store, read_store, sample_window
-from .server import ViewServer
+from .server import MODES, ViewServer
 from .state import LAYOUTS, Layer, OverviewSource, Placement, Running, engine_state, state_json, store_times
 
 
@@ -546,7 +546,14 @@ class Viewer:
                 self._server.running.pop(name, None)
             return found
 
-    def look_at_newest(self, *, running: str | None = None, chunk: list[int] | None = None, **axes: float) -> None:
+    def look_at_newest(
+        self,
+        *,
+        running: str | None = None,
+        chunk: list[int] | None = None,
+        progress: dict | None = None,
+        **axes: float,
+    ) -> None:
         """Where the newest data of a running acquisition is, by axis name in micrometres
         (the time point for ``t``). A page that follows the acquisition goes there;
         one the operator has moved stays where it is. Without axes: nothing is running.
@@ -555,10 +562,16 @@ class Viewer:
         (its place in the running stack's grid of chunks, as x, y, z, c, t): the page
         loads it first and steps once it can be drawn, so following never shows
         an empty picture between two planes.
+
+        ``progress`` says how far the run has got, for the page to say in words: any of
+        ``tile`` (its name, such as "Tile 2"), ``tiles`` (how many there are), ``plane``
+        (the number of the newest plane, counted from one) and ``planes``.
         """
         self.start()
         assert self._server is not None
         where: dict | None = dict(axes) or None
+        if where is not None and progress:
+            where["progress"] = dict(progress)
         if where is not None and running and chunk is not None:
             where["await"] = {"store": f"running/{running}", "chunk": list(chunk)}
         self._server.scene.look_at_newest(where)
@@ -733,8 +746,8 @@ class Viewer:
         """Fill the panel's list of acquisitions, shown or not.
 
         Each entry is a dictionary with a ``name`` and what the panel says about
-        it: ``shown``, ``live`` (the microscope is writing it), ``tiles``,
-        ``removable`` and a ``note`` such as how far the running stack has got.
+        it: ``shown``, ``live`` (the microscope is acquiring it), ``tiles``,
+        ``removable`` and a ``note`` such as which tile the microscope is on.
         An empty list hides the list.
         """
         self.start()
@@ -756,18 +769,33 @@ class Viewer:
         self._server.open_listeners.append(listener)
         self._server.scene.dress(openable=True)
 
-    def on_collect(self, listener: Callable[[bool], None]) -> None:
-        """Hear the operator switch Live on or off: ``listener(on)``. The panel shows the
-        switch only once something listens."""
+    def on_mode(self, listener: Callable[[str], None]) -> None:
+        """Hear the operator choose a mode on the panel's switch: ``listener(mode)``,
+        with ``"preview"``, ``"acquiring"`` or ``"saved"``."""
         self.start()
         assert self._server is not None
-        self._server.collect_listeners.append(listener)
+        self._server.mode_listeners.append(listener)
 
-    def collecting(self, on: bool) -> None:
-        """Say whether runs the microscope acquires are collected: the Live switch shows it."""
+    def modes(self, mode: str, *, microscope: str | None = None, available=("saved",)) -> None:
+        """Say which mode the window is in, for the switch at the top of the panel.
+
+        The window has three modes. ``"preview"`` is the picture built from the camera's
+        frames while mesoSPIM's Live is on, ``"acquiring"`` is the run in progress, and
+        ``"saved"`` is what is on disk.
+
+        ``mode`` is the one on screen. ``microscope`` is the one the microscope itself
+        is in, which carries a small green dot on the switch; it differs from ``mode``
+        when the operator has chosen another by hand. ``available`` names the modes
+        that can be chosen now: the others are shown dimmed. The panel shows the switch
+        only once this has been called.
+        """
+        if mode not in MODES or (microscope is not None and microscope not in MODES):
+            raise ValueError(f"a mode must be one of {MODES}")
         self.start()
         assert self._server is not None
-        self._server.scene.dress(collecting=on)
+        self._server.scene.dress(
+            modes={"mode": mode, "microscope": microscope, "available": [one for one in MODES if one in available]}
+        )
 
     def on_remove(self, listener: Callable[[str], None]) -> None:
         """Hear the operator ask to take an acquisition off the view, by its layer name.

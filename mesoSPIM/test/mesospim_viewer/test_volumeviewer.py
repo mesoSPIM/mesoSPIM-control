@@ -330,6 +330,11 @@ def a_feed(window=None, time_point=None, **core) -> SimpleNamespace:
         pending=("an acquisition", "its list"),
         running=True,
         time_point=time_point,
+        # What the feed remembers of the microscope's activity: a run is going on.
+        run="run",
+        between=False,
+        aside=None,
+        aside_ending=False,
     )
     feed.window = lambda: Feed.window(feed)
     return feed

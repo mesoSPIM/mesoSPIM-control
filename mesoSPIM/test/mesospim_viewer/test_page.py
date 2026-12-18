@@ -566,9 +566,9 @@ def test_replacing_every_layer_in_one_scene_keeps_the_view_on_the_picture(pages,
 # -- following: the view goes to the newest plane, until the operator steps away -----------------------
 
 FOLLOWING = """() => {
-  const live = document.querySelector('#live');
+  const follow = document.querySelector('#follow');
   return { following: window.mesospim.following.value, acquiring: window.mesospim.acquiring.value,
-           button: live.hidden ? null : live.querySelector('.text').textContent };
+           button: follow.hidden ? null : follow.querySelector('.text').textContent };
 }"""
 
 
@@ -586,10 +586,10 @@ def test_the_view_follows_the_newest_plane_until_the_operator_steps_away(pages, 
     pages.drawn(page, layers=2)
     assert page.evaluate(FOLLOWING) == {"following": True, "acquiring": False, "button": None}
 
-    # Python says where the newest plane is: the view goes there, and says it is live.
+    # Python says where the newest plane is: the view goes there, and says that it follows.
     view.look_at_newest(z=50.0, t=1.0)
     assert until(lambda: _plane(page), lambda at: at == {"z": 10, "t": 1}) == {"z": 10, "t": 1}
-    assert page.evaluate(FOLLOWING) == {"following": True, "acquiring": True, "button": "Live"}
+    assert page.evaluate(FOLLOWING) == {"following": True, "acquiring": True, "button": "Follow camera"}
     view.look_at_newest(z=75.0, t=1.0)
     assert until(lambda: _plane(page), lambda at: at["z"] == 15) == {"z": 15, "t": 1}
 
@@ -597,15 +597,15 @@ def test_the_view_follows_the_newest_plane_until_the_operator_steps_away(pages, 
     page.evaluate(
         "() => { const i = document.querySelector('#slider-z input'); i.value = '3'; i.dispatchEvent(new Event('input')); }"
     )
-    assert page.evaluate(FOLLOWING) == {"following": False, "acquiring": True, "button": "Back to live"}
+    assert page.evaluate(FOLLOWING) == {"following": False, "acquiring": True, "button": "Back to camera"}
     view.look_at_newest(z=100.0, t=1.0)
     time.sleep(1.0)
     assert _plane(page) == {"z": 3, "t": 1}, "the planes keep coming, the view stays where it was put"
 
-    # Live takes it back to the newest plane, and it follows again.
-    page.click("#live")
+    # The button takes it back to the newest plane, and it follows again.
+    page.click("#follow")
     assert until(lambda: _plane(page), lambda at: at["z"] == 20) == {"z": 20, "t": 1}
-    assert page.evaluate(FOLLOWING) == {"following": True, "acquiring": True, "button": "Live"}
+    assert page.evaluate(FOLLOWING) == {"following": True, "acquiring": True, "button": "Follow camera"}
     view.look_at_newest(z=105.0, t=2.0)
     assert until(lambda: _plane(page), lambda at: at == {"z": 21, "t": 2}) == {"z": 21, "t": 2}
 
@@ -636,7 +636,7 @@ def test_stepping_through_time_also_ends_following_and_panning_does_not(pages, v
     page.evaluate(
         "() => { const i = document.querySelector('#slider-t input'); i.value = '0'; i.dispatchEvent(new Event('input')); }"
     )
-    assert page.evaluate(FOLLOWING) == {"following": False, "acquiring": True, "button": "Back to live"}
+    assert page.evaluate(FOLLOWING) == {"following": False, "acquiring": True, "button": "Back to camera"}
     # A new run is followed from its start, whatever was done during the last.
     view.look_at_newest()
     until(lambda: page.evaluate(FOLLOWING), lambda seen: not seen["acquiring"])

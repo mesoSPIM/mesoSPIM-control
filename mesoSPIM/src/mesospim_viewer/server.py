@@ -33,6 +33,10 @@ LONGEST_WAIT_S = 25.0
 # How many events are kept for a page to catch up on; one that falls further
 # behind reads everything it found missing again.
 EVENT_LOG = 512
+# The three modes of the window, as the panel's switch names them. In "preview" the
+# picture is built from the camera's frames while mesoSPIM's Live is on, in
+# "acquiring" it shows the run in progress, and in "saved" what is on disk.
+MODES = ("preview", "acquiring", "saved")
 
 
 class Scene:
@@ -469,8 +473,8 @@ class Handler(BaseHTTPRequestHandler):
         elif route == "/api/open":
             self.server.open_reported()
             self._send_json({"ok": True})
-        elif route == "/api/collect":
-            self.server.collect_reported(payload)
+        elif route == "/api/mode":
+            self.server.mode_reported(payload)
             self._send_json({"ok": True})
         elif route == "/api/card":
             # The page names the graphics card it draws on, and is told how much of
@@ -698,7 +702,7 @@ class ViewServer(ThreadingHTTPServer):
         self.remove_listeners: list[Callable[[str], None]] = []
         self.show_listeners: list[Callable[[str, bool, bool], None]] = []
         self.open_listeners: list[Callable[[], None]] = []
-        self.collect_listeners: list[Callable[[bool], None]] = []
+        self.mode_listeners: list[Callable[[str], None]] = []
         # Asked by the page with the name of the graphics card it draws on; answers
         # how much of that card's memory the page may fill (see memory.py).
         self.card_asked: Callable[[str], dict] | None = None
@@ -756,12 +760,12 @@ class ViewServer(ThreadingHTTPServer):
         for listener in list(self.open_listeners):
             listener()
 
-    def collect_reported(self, payload: object) -> None:
-        """The operator switched Live on or off: whether runs the microscope acquires are collected."""
-        if not isinstance(payload, dict) or not isinstance(payload.get("on"), bool):
+    def mode_reported(self, payload: object) -> None:
+        """The operator chose a mode on the panel's switch: Preview, Acquiring or Saved."""
+        if not isinstance(payload, dict) or payload.get("mode") not in MODES:
             return
-        for listener in list(self.collect_listeners):
-            listener(payload["on"])
+        for listener in list(self.mode_listeners):
+            listener(payload["mode"])
 
     def remove_reported(self, payload: object) -> None:
         if not isinstance(payload, dict) or not isinstance(payload.get("name"), str):

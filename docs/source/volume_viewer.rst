@@ -39,6 +39,46 @@ package in ``mesoSPIM/src/mesospim_viewer/``.
    The panel on the right lists the acquisition with the map of its tiles, the
    settings of the 3D view, and the two channels with their contrast.
 
+The three modes
+---------------
+
+The window is always in one of three modes. A row of three buttons at the top
+of the panel says which one, and lets you choose another.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 34 48
+
+   * - Mode
+     - The microscope
+     - The window shows
+   * - **Preview**
+     - Live is on
+     - Not available yet. It will show what the camera sees while you drive
+       the stage, so that you can decide where to acquire.
+   * - **Acquiring**
+     - A run is in progress
+     - The run in progress, and nothing else.
+   * - **Saved**
+     - Nothing yet, or a run has ended
+     - Everything on disk: the runs that are over and the datasets you opened.
+
+The window chooses the mode by itself. It opens in Saved, goes to Acquiring
+when a run starts, and goes back to Saved, showing that run, when the run ends
+or is stopped. A time lapse is one run: the window stays in Acquiring between
+its time points. A snap, mesoSPIM's Live and the alignment modes do not change
+the mode.
+
+You can also choose a mode by hand. Saved can be chosen at any time, and
+Acquiring whenever a run is going on. A mode that cannot be chosen is dimmed.
+The mode you chose stays until the microscope starts or finishes a run. While
+you look at Saved during a run, the run is still followed, so it is complete
+when you go back to Acquiring. A small green dot on the switch marks the mode
+the microscope itself is in, so you can see at a glance that a run is going on.
+
+Changing the mode does not move the picture: the view stays where you put it.
+Only a new run fits the view again.
+
 A running acquisition
 ---------------------
 
@@ -104,10 +144,12 @@ acquisitions. Nothing is converted and nothing is written to disk.
   is if you need the file there.
 * Maximum projections (``MAX_...``) are not listed.
 
-* The **Live** button at the top left is lit while the view follows the
-  acquisition, which means it shows the newest plane. If you step through the
-  planes or time points yourself, the view stays where you put it and the
-  button reads **Back to live**; press it to follow again.
+* The **Follow camera** button at the top left is lit while the view follows
+  the acquisition, which means it shows the newest plane. If you step through
+  the planes or time points yourself, the view stays where you put it and the
+  button reads **Back to camera**; press it to follow again.
+* Beside it, a blue badge says **Acquiring**, and which tile and plane the
+  microscope is on, such as *tile 2 of 4 · plane 212 of 480*.
 * The view zooms out to show every tile as tiles arrive, until you pan or zoom.
   After that the **Fit** button lights up; press it to see everything again.
   Zooming into the tile that is being acquired does not stop the planes from
@@ -162,14 +204,14 @@ What is on screen
   in the panel.
 * **Panel** on the right, foldable:
 
-  * In its head, two small buttons. **Open…** adds a saved acquisition, and
-    **Live** decides whether what the microscope acquires comes in. With Live
-    on, a run that starts appears at the top of the list, marked **Live**, and
-    turns **Saved** when it ends. With Live off, nothing new comes in, and a
-    run being shown is marked **Paused** until Live is on again.
-  * *Acquisitions*: those of the watched folder, newest first, and the
-    datasets you opened, each a bar with an eye, its name, one line about it
-    and Live, Saved or Paused. The eye shows or hides it, so several can be
+  * Under its title, the switch between the three modes (see above). In
+    Saved, the panel's head also has a small **Open…** button, which adds a
+    saved acquisition.
+  * *Acquisitions*. In Acquiring this is the run in progress, marked
+    **Acquiring**, with the tile and plane the microscope is on. In Saved it
+    is everything on disk: the acquisitions of the watched folder, newest
+    first, and the datasets you opened, each marked **Saved**. Every entry is
+    a bar with an eye, its name and one line about it. The eye shows or hides it, so several can be
     shown together, side by side where they lie. A click on the bar selects it,
     folds out the map of its positions (one acquisition's at a time; the arrow
     folds it away) and takes the view to all of it. The × takes a saved
@@ -217,8 +259,8 @@ What is on screen
     the finest the data has, so to look at a detail, zoom in on it. While you
     turn, zoom or pan it, the volume is drawn coarser so that it keeps up, and
     at the detail chosen again as soon as you stop. The volume
-    turns about the middle of the stack; while an acquisition runs, Live in 3D
-    follows its time points.
+    turns about the middle of the stack; while an acquisition runs, **Follow
+    camera** in 3D follows its time points.
 
 * The picture is never silently black: with nothing to draw it says what it is
   waiting for, and a thin bar along the top shows while data is still loading.
@@ -346,41 +388,48 @@ It acquires four two-channel tiles with the microscope's own OME-Zarr writer,
 frame by frame at a camera's pace, and feeds the window the frames the way
 mesoSPIM-control does. What to look for:
 
-1. The window opens saying *No acquisition yet*. Within a second or two the
-   first tile appears and fills in plane by plane; **Live** is lit, and the Z
-   slider moves on its own.
+1. The window opens in **Saved**, saying *No acquisition yet*. Within a second
+   or two it goes to **Acquiring**: the first tile appears and fills in plane
+   by plane, **Follow camera** is lit, and the Z slider moves on its own.
 2. Each further tile appears beside the others as it starts, and the view
    zooms out to show them all.
 3. Drag the Z slider back: the view stays there and the button reads
-   **Back to live**. Press it: the view follows the newest plane again.
+   **Back to camera**. Press it: the view follows the newest plane again.
 4. Hiding a channel with its eye, or changing its colour, stays as it is when
    the next tile starts.
 5. 3D shows the tiles as a volume; **Top / Front / Side** turn it.
-6. A second run of the same command starts ``run_01`` in the same folder: the
-   window shows it in place of ``run_00``, which stays in the list.
+6. When the last tile is done the window goes back to **Saved**, with the run
+   on the picture.
+7. A second run of the same command starts ``run_01`` in the same folder: the
+   window shows it, in Acquiring. ``run_00`` is listed in Saved.
 
 Then with the microscope: select ``MP_OME_Zarr_Writer`` in the
 file-naming wizard, open the Volume Viewer, and run a short acquisition list of
-two tiles and two lasers. Each stack should fill in as it is acquired, and each
-time point of a time lapse should appear as a run of its own. In the panel,
-while it runs and after:
+two tiles and two lasers. Each stack should fill in as it is acquired. In the
+panel, while it runs and after:
 
-1. The run comes in at the top, marked **Live**, opened, with the map of its
-   positions. All tiles of the run are on the map from the first stack on:
+1. The window goes to **Acquiring**. The run is the one entry of the list,
+   marked **Acquiring**, opened, with the map of its positions. All tiles of the run are on the map from the first stack on:
    the one being acquired is green, the ones still to come are dashed. Point
    at a cell to read its state under the map; with the list going laser by
    laser, a tile with one laser done says *1 of 2 channels*.
-2. At the end it turns **Saved**, its line says how many positions and which
+2. At the end the window goes to **Saved**. The run is at the top of the list
+   there, marked **Saved**; its line says how many positions and which
    channels, and it has a ×.
 3. A click on an earlier acquisition selects it: its map folds out, the
    other's folds away, the channels below become its own, and the view goes to
    it. A click on a cell of the map goes to that tile; **Fit** goes back.
    Pointing at a tile in the picture boxes it and lights its cell; a click on
    it selects it without moving the view.
-4. **Live** off, and a short run: it does not appear. **Live** on again: it
-   appears, **Saved**. **Live** off during a run: it reads **Paused**; on again,
-   it goes on.
-5. **Open…** adds a saved acquisition; the × takes one off the list
+4. During a run, press **Saved** on the switch: the list shows what is on
+   disk, the picture stays where it was, and a green dot stays on
+   **Acquiring**. Press **Acquiring** again: the run is back, with the planes
+   that arrived meanwhile. Before a run, **Acquiring** is dimmed.
+5. Press Snap, and then Live for a moment, while no run is going on: the
+   window stays in **Saved**. Run a time lapse of two time points: the window
+   stays in **Acquiring** while it waits for the second, and goes to **Saved**
+   after it.
+6. **Open…** adds a saved acquisition; the × takes one off the list
    (its files stay on disk). File > Exit closes the Volume Viewer with mesoSPIM.
 
 Giving the viewer more memory
@@ -457,7 +506,7 @@ again on its own before reading anything into it.
 Then the rehearsal. It opens the Volume Viewer window itself, on the PC's own
 screen and graphics card, and goes through what an operator would: a saved
 acquisition, data from the microscope's writer with and without shards, a run
-followed live, a time lapse, 2D and 3D, the map, a large acquisition with its
+followed as it is acquired, a time lapse, 2D and 3D, the map, a large acquisition with its
 overview, and runs saved as TIFF and HDF5. It needs no microscope and does not
 start mesoSPIM. A window is on screen while it works; leave it alone for the
 few minutes it takes.
@@ -527,9 +576,10 @@ windows, or need a real Stop, and a script outside mesoSPIM cannot do them:
    black picture in between. Zoom and turn the volume: it is drawn coarser
    while it moves and sharp when it stops, and should never disappear.
 9. **A large acquisition.** If you have one with a hundred tiles or more,
-   open it during a run of something else. The tiles should appear a few at
-   a time over some seconds; meanwhile the live view of the run must keep
-   moving and mesoSPIM must stay responsive. Watch the acquisition drive's
+   open it during a run of something else. The window goes to **Saved** for
+   it, and the tiles should appear a few at a time over some seconds.
+   Meanwhile the run must go on being followed (go back to **Acquiring** to
+   see it) and mesoSPIM must stay responsive. Watch the acquisition drive's
    activity for a few minutes afterwards: once the tiles are in, the viewer
    should leave the drive alone. An acquisition from an earlier day should be
    there within seconds even from a network drive, because its tiles are

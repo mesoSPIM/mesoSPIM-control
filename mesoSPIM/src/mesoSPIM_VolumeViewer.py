@@ -491,16 +491,29 @@ class TableMap(QtCore.QObject):
 
 
 class Feed(QtCore.QObject):
-    """Hands the camera's frames to the Volume Viewer while a stack is acquired.
+    """Hands the camera's frames to the Volume Viewer while a stack is acquired, and
+    keeps track of what the microscope is doing.
 
-    Four signals mesoSPIM-control already has are listened to, all in the GUI thread:
+    Signals mesoSPIM-control already has are listened to, all in the GUI thread:
 
     * ``Core.sig_prepare_image_series``: a stack is about to start;
     * ``Camera.sig_camera_frame``: a frame is ready for display. It is the same frame
       the camera window shows (``frame_queue_display``), in the orientation the
       writers save;
     * ``Core.sig_end_image_series``: the stack is acquired;
-    * ``Core.sig_finished``: the whole run is over (in a time lapse, a time point).
+    * ``Core.sig_finished``: something is over. The Core says this after a run (in a
+      time lapse, after every time point), and also after Live, after every snap and
+      after the two alignment modes;
+    * ``Core.sig_prepare_live`` and ``Core.sig_end_live``: Live, a snap or one of the
+      alignment modes begins and ends. They tell the feed which "finished" is which;
+    * ``Core.sig_time_lapse_cancelled``: a time lapse was stopped. If that happens
+      while it waits for its next time point, no "finished" follows.
+
+    The feed remembers what kind of activity began (``activity``): a run, a time lapse,
+    Live, a snap, or one of the two alignment modes. Only the end of a run ends the
+    run in the viewer. A snap taken while a time lapse waits for its next time point
+    does not, and neither does Live. A time lapse is one run from its first time point
+    to its last.
 
     With no Volume Viewer window open, each of them returns at once.
     """
@@ -524,6 +537,26 @@ class Feed(QtCore.QObject):
         # Heard in the order the Core says them: a time point, then its end.
         self.time_point = None
         self.core.sig_run_timepoint.connect(self.on_time_point, type=QtCore.Qt.QueuedConnection)
+        # What the microscope is doing. ``run`` is 'run' or 'time_lapse' from the first
+        # stack of a run to its end, and None otherwise. ``between`` is True while a time
+        # lapse waits for its next time point. ``aside`` is what began with
+        # sig_prepare_live and is not over yet: 'live', 'snap',
+        # 'lightsheet_alignment_mode' or 'visual_mode'. ``aside_ending`` says that the
+        # next "finished" belongs to it and not to a run.
+        self.run = None
+        self.between = False
+        self.aside = None
+        self.aside_ending = False
+        self.core.sig_prepare_live.connect(self.on_prepare_live, type=QtCore.Qt.QueuedConnection)
+        self.core.sig_end_live.connect(self.on_end_live, type=QtCore.Qt.QueuedConnection)
+        self.core.sig_time_lapse_cancelled.connect(self.on_time_lapse_cancelled, type=QtCore.Qt.QueuedConnection)
+
+    @property
+    def activity(self):
+        """What the microscope began last and has not finished: 'live', 'snap',
+        'lightsheet_alignment_mode', 'visual_mode', 'run' or 'time_lapse'; None when it
+        is idle."""
+        return self.aside or self.run
 
     def window(self):
         window = getattr(self.main_window, 'volume_viewer_window', None)
@@ -533,6 +566,24 @@ class Feed(QtCore.QObject):
         self.pending = (acq, acq_list)
         self.running = False
         self.current = None
+        self.run = 'time_lapse' if getattr(self.core, 'timelapse_active', False) else 'run'
+        self.between = False
+
+    def on_prepare_live(self) -> None:
+        """Live, a snap or an alignment mode begins. Which one it is can be read from the
+        Core's state: 'live' when the operator pressed Live, the mode's own name for the
+        two alignment modes. Everything else is a snap, also one that another part of
+        mesoSPIM takes without the state changing (the ETL auto-adjust, remote control)."""
+        try:
+            state = str(self.core.state['state'])
+        except Exception:
+            state = ''
+        self.aside = state if state in ('live', 'lightsheet_alignment_mode', 'visual_mode') else 'snap'
+        self.aside_ending = False
+
+    def on_end_live(self) -> None:
+        # The Core says "finished" right after this: that one is not the end of a run.
+        self.aside_ending = True
 
     def on_frame(self) -> None:
         if self.pending is None and not self.running:
@@ -584,12 +635,16 @@ class Feed(QtCore.QObject):
         self.time_point = int(time_point)
 
     def on_finished(self) -> None:
+        if self.aside_ending:
+            # Live, a snap or an alignment mode is over. A run that is going on (a time
+            # lapse waiting for its next time point) goes on.
+            self.aside_ending = False
+            self.aside = None
+            return
         self.pending = None
         self.running = False
         self.current = self.told = None
         window = self.window()
-        if window is None:
-            return
         # In a time lapse the Core says "finished" after every time point; the run
         # is over only after the last. Which one has just finished is what the Core
         # last announced (on_time_point): its own counter may have moved on already
@@ -601,7 +656,24 @@ class Feed(QtCore.QObject):
             and getattr(core, 'timelapse_active', False)
             and at + 1 < getattr(core, 'timelapse_tpoints', 0)
         )
+        self.between = more
+        if not more:
+            self.run = None
+        if window is None:
+            return
         if more:
             window.end_stack()
         else:
+            window.end_run()
+
+    def on_time_lapse_cancelled(self) -> None:
+        """A time lapse was stopped. While one of its time points is being acquired, the
+        Core still says "finished" when that one is over, and the run ends then. While it
+        waits for the next time point nothing more follows, so the run ends here."""
+        if not self.between:
+            return
+        self.between = False
+        self.run = None
+        window = self.window()
+        if window is not None:
             window.end_run()

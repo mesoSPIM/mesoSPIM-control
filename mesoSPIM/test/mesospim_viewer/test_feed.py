@@ -92,7 +92,7 @@ def test_a_stack_that_begins_is_listed_shown_and_given_a_running_stack(library, 
     library.begin_stack(a_stack(tmp_path))  # the writer has not made anything on disk yet
     assert library.names == ["run"] and library.shown == ["run"]
     assert offered(view)["run"] == {
-        "name": "run", "shown": True, "live": True, "paused": False, "removable": False, "tiles": 1,
+        "name": "run", "shown": True, "live": True, "removable": False, "tiles": 1,
         "note": "Tile 1 of 2 · 488", "empty": True, "channels": ["488", "561"],
         "positions": [
             {"name": "Tile 1", "state": "now", "um": {"x": [0.0, 64.0], "y": [0.0, 64.0], "z": [0.0, 100.0]}},
@@ -583,7 +583,7 @@ def test_the_end_of_the_run_ends_live(library):
     library.end_run()
     assert library.dataset("tiffs").running is None
     assert offered(view)["tiffs"] == {
-        "name": "tiffs", "shown": True, "live": False, "paused": False, "removable": True, "tiles": 1, "note": "",
+        "name": "tiffs", "shown": True, "live": False, "removable": True, "tiles": 1, "note": "",
         "empty": False, "channels": ["488", "561"],
         "positions": [{"name": "Tile 1", "um": {"x": [0.0, 64.0], "y": [0.0, 64.0], "z": [0.0, 100.0]}}],
     }
@@ -611,6 +611,11 @@ def test_the_next_run_is_shown_in_place_of_the_one_before(library):
     library.begin_stack(a_stack(name="second"))
     assert library.names == ["second", "first"] and library.shown == ["second"]
     assert library.viewer.layers == ["second"]
+    assert list(offered(library.viewer)) == ["second"], "Acquiring lists the run in progress and nothing else"
+    feed(library, range(20))
+    library.end_run()
+    look(library, LIVE_S + 1)
+    assert list(offered(library.viewer)) == ["second", "first"], "Saved lists both"
     library.show("first")
     assert sorted(library.viewer.layers) == ["first", "second"], "its planes were kept"
 
@@ -631,9 +636,11 @@ def test_another_acquisition_appearing_during_a_run_does_not_take_its_place(libr
     time.sleep(0.05)
     write_tile(an_acquisition(tmp_path, "other") / TILE.format(0), origin_um=(0, 0, 0), seed=1)
     look(library)
-    assert library.names == ["other", "run"], "it is listed, as the newest"
+    assert library.names == ["other", "run"], "it is known, as the newest"
     assert library.shown == ["run"] and view.layers == ["run"], "but the microscope is running another: that one is watched"
-    assert offered(view)["other"]["shown"] is False and offered(view)["run"]["live"] is True
+    assert list(offered(view)) == ["run"] and offered(view)["run"]["live"] is True, (
+        "and Acquiring lists only the run; the other one is listed in Saved"
+    )
     assert running_stacks(view) == ["running-1"] and sources(view, "run") == {"store-0": "data/0/", "running-1": "running/running-1/"}
     feed(library, range(6, 20))
     tile.write_stack()
@@ -645,13 +652,14 @@ def test_another_acquisition_appearing_during_a_run_does_not_take_its_place(libr
     feed(library, range(0, 4))
     look(library, LIVE_S + 1)
     assert library.shown == ["run"] and view.layers == ["run"]
-    # The operator may still tick it on beside the run, and off again.
-    library.show("other")
-    assert library.shown == ["other", "run"]
-    library.show("other", False)
     library.end_run()
     look(library)
     assert library.shown == ["run"], "what was just acquired stays on screen when the run is over"
+    assert list(offered(view)) == ["other", "run"], "and Saved lists both"
+    # There the operator may tick the other one on beside it, and off again.
+    library.show("other")
+    assert library.shown == ["other", "run"]
+    library.show("other", False)
     # With no run going on, an acquisition that appears is shown in its place, as ever.
     time.sleep(0.05)
     write_tile(an_acquisition(tmp_path, "later") / TILE.format(0), origin_um=(0, 0, 0), seed=2)
@@ -737,8 +745,8 @@ def test_each_time_point_of_such_a_time_lapse_is_shown_when_the_microscope_begin
     assert view.layers == ["Sample_Time001"]
     assert list(sources(view, "Sample_Time001")) == ["store-1", "running-2"]
     entry = offered(view)["Sample_Time001"]
-    assert {key: entry[key] for key in ("name", "shown", "live", "paused", "removable", "tiles", "note", "empty")} == {
-        "name": "Sample_Time001", "shown": True, "live": True, "paused": False, "removable": False, "tiles": 1,
+    assert {key: entry[key] for key in ("name", "shown", "live", "removable", "tiles", "note", "empty")} == {
+        "name": "Sample_Time001", "shown": True, "live": True, "removable": False, "tiles": 1,
         "note": "Tile 1 of 2 · 488", "empty": False,
     }
     assert [(p["name"], p["state"]) for p in entry["positions"]] == [("Tile 1", "now"), ("Tile 2", "next")]
@@ -747,22 +755,25 @@ def test_each_time_point_of_such_a_time_lapse_is_shown_when_the_microscope_begin
     assert status(view.url + "data/1/" + held[0]) == 404, "held back like any stack being acquired"
     assert follow(view)["await"]["store"] == "running/running-2"
 
-    # An earlier time point the operator ticked on stays beside the ones that follow.
-    library.show("Sample_Time000")
-    assert library.shown == ["Sample_Time001", "Sample_Time000"]
+    # The time point before is over. It is on disk, so it is listed in Saved; Acquiring
+    # lists the time point that is being acquired.
+    assert list(offered(view)) == ["Sample_Time001"]
     library.end_stack()
     library.begin_stack(a_time_point(tmp_path, 2))  # this time before its folder is on disk
     assert library.names == ["Sample_Time002", "Sample_Time001", "Sample_Time000"]
-    assert library.shown == ["Sample_Time002", "Sample_Time000"]
+    assert library.shown == ["Sample_Time002"]
     the_writer_makes(2)
     look(library)
     assert library.names == ["Sample_Time002", "Sample_Time001", "Sample_Time000"]
-    assert library.shown == ["Sample_Time002", "Sample_Time000"]
+    assert library.shown == ["Sample_Time002"] and list(offered(view)) == ["Sample_Time002"]
 
     library.end_run()
     look(library, LIVE_S + 1)
-    assert [entry["live"] for entry in offered(view).values()] == [False, False, False]
+    assert [entry["live"] for entry in offered(view).values()] == [False, False, False], "Saved lists all three"
     assert all(not library.dataset(name).in_run for name in library.names)
+    assert library.shown == ["Sample_Time002"], "the run is over: its last time point stays on the picture"
+    # An earlier time point the operator ticks on is shown beside it.
+    library.show("Sample_Time000")
     assert library.shown == ["Sample_Time002", "Sample_Time000"]
 
 
@@ -819,21 +830,27 @@ def test_a_run_taken_off_or_left_out_of_a_view_of_another_stays_off_until_its_ne
     library.watch(tmp_path)
     library.begin_stack(a_stack(tmp_path))
     assert library.shown == ["run"]
+    # The operator goes to Saved and looks at an older acquisition there.
+    library.viewer._server.mode_reported({"mode": "saved"})
     library.viewer._server.show_reported({"name": "older", "visible": True, "only": True})  # "only this one"
     assert library.shown == ["older"]
     library.begin_stack(a_stack(tmp_path, channel="561"))
     look(library)
-    assert library.shown == ["older"], "the run left out of the view stays out through its stacks"
-    library.show("run")
-    assert library.shown == ["run", "older"], "until the operator ticks it on again"
+    assert library.shown == ["older"], "the run stays off the picture through its stacks, while Saved is on screen"
+    library.viewer._server.mode_reported({"mode": "acquiring"})
+    assert library.shown == ["run"], "back in Acquiring the run is on the picture, and nothing else"
     library.viewer._server.show_reported({"name": "run", "visible": False})  # its eye: the run being acquired has no remove button
     library.begin_stack(a_stack(tmp_path, tile=1))
     look(library)
-    assert library.names == ["run", "older"] and library.shown == ["older"]
+    assert library.names == ["run", "older"] and library.shown == []
     library.end_run()
     look(library)
+    assert library.shown == ["older"], "the run is over: Saved shows what the operator had ticked there"
     library.begin_stack(a_stack(tmp_path))
-    assert library.shown == ["run", "older"], "the next run is shown; what the operator ticked stays beside it"
+    assert library.shown == ["run"], "the next run is shown, in Acquiring"
+    library.end_run()
+    look(library)
+    assert library.shown == ["run", "older"], "and after it, what the operator ticked is back beside it"
 
 
 def test_a_run_hidden_between_two_runs_is_shown_when_the_next_begins(library):
@@ -861,8 +878,8 @@ def test_a_time_lapse_hidden_at_one_time_point_stays_hidden_at_the_next(library,
     library.begin_stack(a_time_point(tmp_path, 1))
     feed(library, range(0, 8))
     assert library.shown == [], "ticked off during the run: off for the rest of it"
-    assert offered(view)["Sample_Time000"]["live"] is False, "the time point before is over"
-    assert offered(view)["Sample_Time001"]["live"] is True
+    assert library.dataset("Sample_Time000").in_run is False, "the time point before is over"
+    assert list(offered(view)) == ["Sample_Time001"] and offered(view)["Sample_Time001"]["live"] is True
     library.end_run()
     look(library, LIVE_S + 1)
     # The next run is shown again.
@@ -883,7 +900,7 @@ def test_a_run_shown_from_its_running_stacks_counts_its_tiles_too(library):
     assert offered(library.viewer)["tiffs"]["tiles"] == 2
 
 
-# -- the run being acquired: its positions, and the Live switch --------------------------------
+# -- the run being acquired: its positions -----------------------------------------------------
 
 
 def test_a_run_being_acquired_offers_its_positions_done_acquiring_and_next(library):
@@ -945,35 +962,3 @@ def test_a_tile_with_some_of_its_channels_acquired_says_how_many(library):
     assert [(p["name"], p["state"], p.get("acquired")) for p in positions] == [
         ("Tile 1", "part", 1), ("Tile 2", "now", None),
     ]
-
-
-def test_with_live_off_a_run_that_starts_is_not_collected(library):
-    view = library.viewer
-    assert view._server.scene.ui.get("collecting") is True, "on, at first"
-    library.collect(False)
-    assert view._server.scene.ui.get("collecting") is False
-    library.begin_stack(a_stack(name="run"))
-    feed(library, range(10))
-    library.end_stack()
-    assert library.names == [] and running_stacks(view, "run") == []
-    library.collect(True)
-    library.begin_stack(a_stack(name="next run"))
-    feed(library, range(3))
-    assert library.names == ["next run"] and offered(view)["next run"]["live"] is True
-
-
-def test_live_off_during_a_run_pauses_it_and_live_on_lets_it_go_on(library):
-    view = library.viewer
-    library.begin_stack(a_stack(name="run"))
-    feed(library, range(4))
-    assert offered(view)["run"]["paused"] is False
-    library.collect(False)
-    assert offered(view)["run"]["paused"] is True and offered(view)["run"]["removable"] is False
-    assert follow(view) == {}, "paused, nothing comes in: the picture's Live button goes"
-    feed(library, range(4, 12))
-    library.collect(True)
-    assert offered(view)["run"]["paused"] is False
-    library.end_stack()
-    library.begin_stack(a_stack(name="run", tile=1))
-    feed(library, range(3))
-    assert [(p["name"], p["state"]) for p in offered(view)["run"]["positions"]] == [("Tile 1", "part"), ("Tile 2", "now")]

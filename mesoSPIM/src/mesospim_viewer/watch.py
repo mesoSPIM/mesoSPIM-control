@@ -21,6 +21,18 @@ operator opened from disk -- and for each whether it is shown. It keeps a
   :meth:`Library.add_plane`; see ``running.py``), and the tile on disk takes its
   place once that stack is complete.
 
+The window is always in one of three **modes**, named on the switch at the top
+of the panel. *Acquiring* holds the run in progress and nothing else. *Saved*
+holds everything on disk: the runs that are over and the datasets the operator
+opened. (*Preview*, the picture built from the camera while mesoSPIM's Live is
+on, is not built yet.) The window goes to Acquiring when a run starts and to
+Saved when it ends, and the operator can choose a mode by hand. There is one
+list of acquisitions all the same: a mode only decides which of them are listed
+and drawn. One that is drawn but belongs to another mode is taken off the
+picture and remembered (it is *parked*), and put back when the window returns
+to its mode. A run that is parked is still followed, so it is complete when the
+operator comes back to it.
+
 Everything works on plain paths and a viewer, so it is tested without Qt; the
 window in ``window.py`` drives :meth:`Library.poll` from a timer.
 """
@@ -42,6 +54,7 @@ from . import filestack
 from .landing import Landing, Progress, newest_change
 from .running import Held, RunningStack, Stack
 from .omezarr import Channel, NotAStore, NotSupported, Store, read_levels, read_store
+from .server import MODES
 from .viewer import Viewer
 
 logger = logging.getLogger(__name__)
@@ -323,6 +336,14 @@ class Dataset:
     shown: bool = False
     by_hand: bool = False  # shown because the operator asked, not because it is the newest
     hidden: bool = False  # the operator ticked it off: it is not shown again unasked
+    # Taken off the picture only because the window is in another mode, and put back
+    # when the window returns to its mode: None when it is not, otherwise what
+    # ``by_hand`` was when it was taken off.
+    parked: bool | None = None
+    # Until when it counts as being acquired without anybody seeing it grow. A run that
+    # is followed from its files alone cannot be watched while it is parked: it is taken
+    # to go on for as long as it is parked, and for a short while after it is back.
+    live_until: float = -1e9
     started: float = 0.0
     tiles: dict[Path, Tile] = field(default_factory=dict)
     held: list[Held] = field(default_factory=list)
@@ -423,27 +444,97 @@ class Library:
         self._resolved: dict[Path, Path] = {}
         # Acquisitions of the watched folder the operator took off the list: not listed again.
         self._dismissed: set[Path] = set()
-        # Live: whether runs the microscope acquires are collected, the switch in the panel.
-        self.collecting = True
+        # The mode the window is in ("acquiring" or "saved"), and the one the microscope
+        # itself is in: "acquiring" while a run goes on, "saved" otherwise. They differ
+        # when the operator has chosen a mode by hand on the panel's switch.
+        self.mode = "saved"
+        self.microscope = "saved"
         # poll() runs on a timer, the rest on the page's or the microscope's request.
         self._lock = threading.RLock()
         viewer.on_show(self.show)
         viewer.on_remove(self.remove)
-        viewer.on_collect(self.collect)
-        viewer.collecting(True)
+        viewer.on_mode(self.choose)
+        viewer.modes(self.mode, microscope=self.microscope)
 
-    def collect(self, on: bool) -> None:
-        """Live, switched on or off. Off, nothing the microscope acquires comes in: a run that
-        starts is not listed, and one being shown is paused where it is, its new planes and
-        files left out. On again, it goes on from what the microscope does next."""
-        with self._lock:
-            self.collecting = bool(on)
-            self.viewer.collecting(self.collecting)
-            if self.collecting:
-                self.poll()
-            else:
-                self._offer()
-                self._point(self.clock())
+    # -- the three modes ---------------------------------------------------------------
+
+    def choose(self, mode: str) -> None:
+        """The operator chose a mode on the panel's switch.
+
+        Saved can be chosen at any time. Acquiring can be chosen while a run goes on;
+        otherwise there is nothing for it to show, and the choice is passed over. The
+        mode stays as chosen until the microscope starts something new or finishes a
+        run. A run that goes on is followed all the while, whichever mode is on screen.
+        """
+        with self._in_turn():
+            if self._closed or mode not in MODES or mode == self.mode:
+                return
+            now = self.clock()
+            if mode == "preview" or (mode == "acquiring" and not self._run_goes_on(now)):
+                return
+            self.mode = mode
+            self._offer()
+            self._point(now)
+
+    def _run_goes_on(self, now: float) -> bool:
+        return any(self._is_live(dataset, now) for dataset in self.datasets)
+
+    def _belongs(self, dataset: Dataset, now: float) -> bool:
+        """Whether an acquisition is part of the mode the window is in: the run in
+        progress in Acquiring, everything else in Saved."""
+        return self._is_live(dataset, now) == (self.mode == "acquiring")
+
+    def _settle_mode(self, now: float) -> None:
+        """Bring the mode in line with what the microscope does, and the picture in line
+        with the mode.
+
+        When a run starts the window goes to Acquiring, and when it ends to Saved,
+        whatever the operator had chosen before. In between, the operator's choice
+        stands.
+        """
+        going = self._run_goes_on(now)
+        microscope = "acquiring" if going else "saved"
+        if microscope != self.microscope:
+            self.microscope = microscope
+            self.mode = microscope
+        # Said before the picture is changed: the page notes where the view is while the
+        # old picture is still up, and goes back there once the new one is.
+        self.viewer.modes(
+            self.mode, microscope=self.microscope, available=("acquiring", "saved") if going else ("saved",)
+        )
+        # First what leaves the picture, then what comes back to it.
+        for dataset in self.datasets:
+            if dataset.shown and not self._belongs(dataset, now):
+                # Off the picture for as long as the window is in another mode.
+                seen_growing = dataset.running is None and not dataset.in_run and self._is_live(dataset, now)
+                by_hand = dataset.by_hand
+                self._take_off(dataset)
+                dataset.parked = by_hand
+                if seen_growing:
+                    dataset.live_until = float("inf")
+        for dataset in self.datasets:
+            if dataset.parked is not None and self._belongs(dataset, now):
+                by_hand, dataset.parked = dataset.parked, None
+                if dataset.live_until == float("inf"):
+                    dataset.live_until = now + LIVE_S
+                if dataset.shown or dataset.hidden:
+                    continue
+                if not by_hand:
+                    # It was shown for being the newest, and only one is. If a newer one
+                    # is on the picture for that reason by now (the run that has just
+                    # ended), this one stays off; otherwise it takes the older one's place.
+                    others = [
+                        other for other in self.datasets
+                        if other is not dataset and other.shown and not other.by_hand and self._belongs(other, now)
+                    ]
+                    if any(other.started > dataset.started for other in others):
+                        continue
+                    for other in others:
+                        self._take_off(other)
+                dataset.shown = True
+                dataset.by_hand = by_hand
+                self._look(dataset, now)
+                self._put_running_stacks_on(dataset)
 
     def close(self) -> None:
         """The window is going: nothing is looked at or shown any more.
@@ -547,7 +638,7 @@ class Library:
             if path is None:
                 path = self._resolved[found.path] = found.path.resolve()
             here.add(path)
-            if self._at(path) is None and path not in self._dismissed and self.collecting:
+            if self._at(path) is None and path not in self._dismissed:
                 self._new(found.name, path, started=found.started)
         for dataset in list(self.datasets):
             # One whose folder was deleted goes from the list.
@@ -567,11 +658,19 @@ class Library:
         self._sort()
 
     def _show_newest(self, dataset: Dataset | None) -> None:
+        """Show the newest acquisition in place of whichever one was shown for being the
+        newest. If it is not part of the mode the window is in, it is remembered
+        instead, and shown as soon as the window is in its mode."""
         if dataset is None or dataset.hidden:
+            return
+        if not self._belongs(dataset, self.clock()):
+            if not dataset.shown:
+                dataset.parked = False
             return
         for other in self.datasets:
             if other is not dataset and other.shown and not other.by_hand:
                 self._take_off(other)
+        dataset.parked = None
         if not dataset.shown:
             dataset.shown = True
             self._put_running_stacks_on(dataset)
@@ -591,6 +690,8 @@ class Library:
         """
         path = Path(path).expanduser().resolve()
         with self._lock:
+            # A dataset from disk is looked at in Saved: the window goes there.
+            self.mode = "saved"
             held = self._at(path)
             if held is not None:
                 self.show(held.name, True)
@@ -676,6 +777,14 @@ class Library:
         with self._in_turn():
             dataset = self.dataset(name)
             if dataset is None:
+                return
+            if not self._belongs(dataset, self.clock()):
+                # It is part of another mode than the one on screen, where the panel does
+                # not list it. What is asked is remembered, and done when the window is
+                # in its mode.
+                dataset.hidden = not visible
+                dataset.parked = True if visible else None
+                self._offer()
                 return
             if only:
                 for other in self.datasets:
@@ -769,8 +878,7 @@ class Library:
                 if self._closed:
                     self._let_running_stacks_go()
                     return  # closed while this look was going on
-                # A run paused by Live off is left where it is, on disk too.
-                wanted = dataset in self.datasets and dataset.shown and (self.collecting or not dataset.in_run)
+                wanted = dataset in self.datasets and dataset.shown
                 paths = dataset.tile_paths() if wanted else []
                 if wanted:
                     dataset.found_tiles = len(paths)
@@ -1037,7 +1145,7 @@ class Library:
     def begin_stack(self, stack: Stack) -> None:
         """The microscope is about to acquire a stack: show it from memory as it comes."""
         with self._in_turn():
-            if self._closed or not self.collecting:
+            if self._closed:
                 return
             now = self.clock()
             folder = stack.folder.expanduser().resolve() if stack.folder is not None else None
@@ -1068,6 +1176,10 @@ class Library:
                 dataset.in_run = True
                 dataset.finished = {}
                 dataset.hidden = any(other.hidden for other in before)
+                # A run that starts takes the window to Acquiring. (A time lapse that
+                # moves on to its next folder is the same run still: a mode the
+                # operator chose meanwhile stands.)
+                self._settle_mode(now)
                 self._show_newest(dataset)
                 self._sort()
             dataset.over = False
@@ -1127,7 +1239,7 @@ class Library:
     def add_plane(self, index: int, frame) -> None:
         """A frame of the stack being acquired: its plane number and its pixels as written."""
         with self._in_turn():
-            if self._closed or not self.collecting:
+            if self._closed:
                 return
             now = self.clock()
             held = self._acquiring()
@@ -1362,7 +1474,6 @@ class Library:
             "table": True,
             "shown": False,
             "live": False,
-            "paused": False,
             "removable": False,
             "tiles": None,
             "note": "",
@@ -1378,6 +1489,8 @@ class Library:
             return True
         if dataset.over:
             return False
+        if now < dataset.live_until:
+            return True
         return any(
             tile.landing.grew and now - tile.landing.changed_at < LIVE_S
             for tile in dataset.tiles.values()
@@ -1385,20 +1498,23 @@ class Library:
 
     def _offer(self) -> None:
         now = self.clock()
+        self._settle_mode(now)
         offered = []
         # A dataset opened from disk is not the microscope's: while one is listed, the
         # acquisition table is left out, so that its tiles are not mixed with the dataset's.
+        # In Acquiring the list holds the run in progress and nothing else.
         opened = any(dataset.opened for dataset in self.datasets)
-        table = None if opened else self._table_entry()
+        table = None if opened or self.mode == "acquiring" else self._table_entry()
         if table is not None:
             offered.append(table)
         for dataset in self.datasets:
+            if not self._belongs(dataset, now):
+                continue  # part of another mode: listed there
             live = self._is_live(dataset, now)
             entry = {
                 "name": dataset.name,
                 "shown": dataset.shown,
                 "live": live,
-                "paused": live and not self.collecting,
                 "removable": not dataset.in_run,
                 "tiles": self._tile_count(dataset) if dataset.shown else None,
                 "note": self._note(dataset),
@@ -1585,21 +1701,19 @@ class Library:
 
     def _point(self, now: float) -> None:
         """Say where the newest data is, for a view that follows the acquisition."""
-        if not self.collecting:
-            # Live off: nothing comes in, so there is nothing to follow.
-            self.viewer.look_at_newest()
-            self._mark_newest(None)
-            return
         held = self._acquiring()
         if held is not None and held.name:
             depth = held.running.newest_um
             if depth is not None:
                 running = held.running
+                stack = running.stack
                 self.viewer.look_at_newest(
                     z=depth,
-                    t=float(running.stack.time_point),
+                    t=float(stack.time_point),
                     running=held.name,
-                    chunk=[0, 0, running.top, running.stack.channel_index, 0],
+                    chunk=[0, 0, running.top, stack.channel_index, 0],
+                    progress={"tile": stack.tile, "tiles": stack.tiles,
+                              "plane": running.plane + 1, "planes": stack.planes},
                 )
                 self._mark_newest(stack_place(running.stack), depth)
                 return
@@ -1623,7 +1737,9 @@ class Library:
             self.viewer.look_at_newest()
             self._mark_newest(None)
         elif held is not None and not held.name:
-            # The run goes on, but the operator has taken it off the picture.
+            # The run goes on, but it is off the picture: the operator has hidden it, or
+            # is looking at Saved. There is nothing on screen to follow.
+            self.viewer.look_at_newest()
             self._mark_newest(None)
 
 
@@ -1690,7 +1806,10 @@ def _newest_plane(tile: Tile) -> dict[str, float] | None:
     store = tile.store
     z = store.axis_index("z")
     _, factor = store.axes[z].si
-    where = {"z": (store.translation[z] + (planes - 1) * store.scale[z]) * factor * 1e6}
+    where = {
+        "z": (store.translation[z] + (planes - 1) * store.scale[z]) * factor * 1e6,
+        "progress": {"plane": planes, "planes": int(store.shape[z])},
+    }
     if any(axis.name == "t" for axis in store.axes):
         where["t"] = float(progress.newest[0])
     return where

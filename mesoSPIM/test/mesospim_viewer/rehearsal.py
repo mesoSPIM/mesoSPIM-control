@@ -3,7 +3,7 @@
 The automatic tests draw in a browser that the test tool brings along. This script
 opens the Volume Viewer window itself, as mesoSPIM does, on the PC's own screen and
 graphics card, and goes through what an operator would: a saved acquisition, a run
-followed live, a time lapse, 2D and 3D, a large acquisition, runs saved as TIFF and
+followed as it is acquired, a time lapse, 2D and 3D, a large acquisition, runs saved as TIFF and
 HDF5. After each step it says whether it passed, and at the end how long a frame
 takes on this PC and how much memory the viewer could be given.
 
@@ -218,6 +218,10 @@ class Rehearsal:
         print(f"  {'PASS' if ok else 'FAIL'}  {name}: {detail}", flush=True)
 
     def show_only(self, name: str) -> None:
+        # An acquisition on disk is looked at in Saved. After a run that the window only
+        # saw growing on disk, it stays in Acquiring for some seconds after the last
+        # file landed: nobody told it that the run was over. So this waits for Saved.
+        self.until(lambda: self.window.library.mode, lambda mode: mode == "saved", 45)
         self.window.library.show(name, True, only=True)
         self.window.viewer.fit()
         self.spin(1.0)
@@ -519,7 +523,7 @@ class Rehearsal:
             ("The window opens and the page starts", self.the_window),
             ("A saved acquisition is drawn, with its map and sliders", self.a_saved_acquisition),
             ("Data from the microscope's own writer", self.the_writers_own_data),
-            ("A run is followed live and handed over to the tiles on disk", self.a_live_run),
+            ("A run is followed as it is acquired and handed over to the tiles on disk", self.a_live_run),
             ("A time lapse: the tiles keep their picture as time points arrive", self.a_time_lapse),
             ("2D to 3D and back, twice", self.two_and_three_dimensions),
             ("Moving, zooming and turning", self.how_it_moves),

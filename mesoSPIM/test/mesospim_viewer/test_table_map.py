@@ -213,6 +213,8 @@ def test_no_acquisition_is_named_like_the_table(library):
 
     library.plan(PLACES)
     library.begin_stack(_stack(TABLE))
+    assert [one["name"] for one in offered(library)] == [f"{TABLE} (2)"], "Acquiring lists the run alone"
+    library.end_run()
     names = [one["name"] for one in offered(library)]
     assert names[0] == TABLE and names.count(TABLE) == 1 and len(names) == 2
 

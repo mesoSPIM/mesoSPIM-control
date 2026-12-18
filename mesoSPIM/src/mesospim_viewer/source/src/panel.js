@@ -1,7 +1,7 @@
 /**
  * The simple interface: our own controls over a bare engine.
  *
- * On the picture: the 2D/3D switch, Fit, the Live button of a running
+ * On the picture: the 2D/3D switch, Fit, the Follow camera button of a running
  * acquisition, the depth and time sliders along the bottom, a line that says
  * what is under the pointer, and -- instead of a silent black picture -- a few
  * words whenever there is nothing to draw yet. Down the right-hand edge: the
@@ -108,9 +108,10 @@ function cardHead(text) {
   return head;
 }
 
-// -- where the data comes from: a folder, or live from the microscope ------------------------
-// Two small buttons in the panel's head, beside its title. They are used once or
-// twice in a session, so they do not take a card of their own from the list below.
+// -- where the data comes from: a folder on disk ----------------------------------------------
+// One small button in the panel's head, beside its title. It is used once or twice
+// in a session, so it does not take a card of its own from the list below. A dataset
+// from disk is looked at in Saved, so that is where the button shows.
 
 function loadButtons(post) {
   const card = element("div", "load");
@@ -120,30 +121,83 @@ function loadButtons(post) {
   open.innerHTML = ICONS.open;
   open.appendChild(element("span", null, "Open…"));
   open.addEventListener("click", () => post("/api/open"));
-  const live = element("button", "live-toggle");
-  live.type = "button";
-  live.setAttribute("role", "switch");
-  live.title = "Live: collect what the microscope acquires. A run that starts comes in at the top of the list.";
-  live.append(element("span", "live-dot"), element("span", "live-word", "Live"));
-  let collecting = true;
-  live.addEventListener("click", () => post("/api/collect", { on: !collecting }));
-  card.append(open, live);
+  card.append(open);
   card.setUi = (ui) => {
-    open.hidden = ui.openable !== true;
-    live.hidden = typeof ui.collecting !== "boolean";
-    collecting = ui.collecting !== false;
-    live.classList.toggle("on", collecting);
-    live.setAttribute("aria-checked", String(collecting));
-    card.hidden = open.hidden && live.hidden;
+    open.hidden = ui.openable !== true || (ui.modes?.mode ?? "saved") !== "saved";
+    card.hidden = open.hidden;
   };
   card.setUi({});
   return card;
 }
 
+// -- the three modes: one row of buttons under the panel's title ------------------------------
+//
+// The window is always in one of three modes. Preview is the picture the viewer builds
+// from the camera while Live is on, Acquiring is the run in progress, and Saved is what
+// is on disk. Python decides which mode the window is in and which can be chosen; the
+// switch shows it and passes a click on. The one the microscope itself is in carries a
+// small green dot, which matters when the operator has chosen another by hand.
+
+const MODES = [
+  ["preview", "Preview", "What the camera has seen while Live was on", "Preview is not available."],
+  ["acquiring", "Acquiring", "The run that is being acquired", "No run is being acquired now."],
+  ["saved", "Saved", "The acquisitions on disk", ""],
+];
+
+function modeSwitch(post) {
+  const row = element("div", "segmented modes");
+  row.setAttribute("role", "radiogroup");
+  row.setAttribute("aria-label", "Mode");
+  const buttons = new Map();
+  for (const [mode, label] of MODES) {
+    const button = textButton("", null, "");
+    button.dataset.mode = mode;
+    button.setAttribute("role", "radio");
+    button.append(element("span", "dot"), element("span", "word", label));
+    button.addEventListener("click", () => {
+      if (!button.classList.contains("on")) post("/api/mode", { mode });
+    });
+    buttons.set(mode, button);
+    row.appendChild(button);
+  }
+  row.setUi = (ui) => {
+    const modes = ui.modes;
+    row.hidden = !modes;
+    if (!modes) return;
+    const available = Array.isArray(modes.available) ? modes.available : [];
+    for (const [mode, , title, unavailable] of MODES) {
+      const button = buttons.get(mode);
+      const on = modes.mode === mode;
+      button.classList.toggle("on", on);
+      button.setAttribute("aria-checked", String(on));
+      button.classList.toggle("microscope", modes.microscope === mode);
+      // The mode on screen is never dimmed, whatever else is said about it.
+      button.disabled = !on && !available.includes(mode);
+      button.title = button.disabled ? unavailable : title;
+    }
+  };
+  row.setUi({});
+  return row;
+}
+
+/** How far a run has got, in words: "tile 2 of 4 · plane 212 of 480". Python says the
+ * numbers with every plane (`progress`); what it does not say is left out. */
+function progressWords(progress, { withTile = true } = {}) {
+  if (!progress) return "";
+  const parts = [];
+  if (withTile && progress.tile) {
+    const tile = String(progress.tile).toLowerCase();
+    parts.push(progress.tiles ? `${tile} of ${progress.tiles}` : tile);
+  }
+  if (progress.plane) parts.push(progress.planes ? `plane ${progress.plane} of ${progress.planes}` : `plane ${progress.plane}`);
+  return parts.join(SEPARATOR);
+}
+
 // -- the acquisitions: Python's list, drawn as boxes with a map of their positions ---------------
 
-/** What the line under an acquisition's name says. */
-function lineOf(entry) {
+/** What the line under an acquisition's name says. `progress` is how far the run being
+ * acquired has got (see progressWords), or null. */
+function lineOf(entry, progress = null) {
   if (entry.table) {
     const count = Array.isArray(entry.positions) ? entry.positions.length : 0;
     const chosen = Array.isArray(entry.positions) ? entry.positions.filter((one) => one.selected === true).length : 0;
@@ -159,7 +213,8 @@ function lineOf(entry) {
       const done = entry.positions.filter((one) => one.state === "done").length;
       where = `${done} of ${entry.positions.length} positions acquired`;
     }
-    return entry.paused ? `Paused${SEPARATOR}${where}` : where;
+    // Which tile and channel, as Python says it, and then the plane.
+    return [where, progressWords(progress, { withTile: false })].filter(Boolean).join(SEPARATOR);
   }
   const positions = Array.isArray(entry.positions) ? entry.positions.length : null;
   const parts = [];
@@ -194,6 +249,7 @@ function acquisitionsCard(viewer, post) {
   card.appendChild(empty);
   let entries = [];
   let wasLive = new Set();
+  let progress = null; // how far the run being acquired has got, as Python last said
   // Where to go once Python says where it is: { name, position, until }. A click on an
   // acquisition that is not shown yet cannot be followed at once: its place is known
   // only after Python has put it on screen. So the wish is kept, but only for a few
@@ -338,10 +394,9 @@ function acquisitionsCard(viewer, post) {
       const text = element("div", "text");
       const name = element("span", "name", entry.name);
       name.title = entry.name; // in full, for a name too long for its two lines
-      text.append(name, element("span", "sub", lineOf(entry)));
+      text.append(name, element("span", "sub", lineOf(entry, progress)));
       const badge = entry.table ? element("span", "badge planned", "Planned")
-        : entry.paused ? element("span", "badge paused", "Paused")
-        : entry.live ? element("span", "badge live", "Live") : element("span", "badge saved", "Saved");
+        : entry.live ? element("span", "badge acquiring", "Acquiring") : element("span", "badge saved", "Saved");
       bar.append(eye, text, badge);
       if (entry.removable) {
         const remove = iconButton("close", "Take off the list (the files stay on disk)");
@@ -426,6 +481,17 @@ function acquisitionsCard(viewer, post) {
       }
     }
   };
+  /** How far the run being acquired has got. It moves with every plane, so only the line
+   * under the run's name is written again, not the list. */
+  card.setProgress = (next) => {
+    progress = next ?? null;
+    for (const entry of entries) {
+      if (!entry.live) continue;
+      for (const box of list.querySelectorAll(".acquisition.live")) {
+        if (box.dataset.name === entry.name) box.querySelector(".sub").textContent = lineOf(entry, progress);
+      }
+    }
+  };
   let drawn = null; // the list as it was last given, to tell a new one from the same again
   card.setAcquisitions = (next) => {
     // Python sends the list with every scene, changed or not. Drawing it anew each time
@@ -442,7 +508,7 @@ function acquisitionsCard(viewer, post) {
     for (const entry of entries) if (entry.table) planned.add(entry.name);
     const names = entries.map((entry) => entry.name);
     // A run that starts is the one to look at: it is selected, and opened.
-    const started = entries.find((entry) => entry.live && !entry.paused && !wasLive.has(entry.name));
+    const started = entries.find((entry) => entry.live && !wasLive.has(entry.name));
     wasLive = new Set(entries.filter((entry) => entry.live).map((entry) => entry.name));
     if (started) select(started.name);
     else if (!names.includes(selection.name)) {
@@ -1041,7 +1107,7 @@ function readout(viewer) {
   return box;
 }
 
-// -- Fit, and the Live button of a running acquisition -----------------------------------
+// -- Fit, and the Follow camera button of a running acquisition ---------------------------
 
 function fitButton(fit, framing) {
   const button = element("button", "tool fit");
@@ -1060,26 +1126,56 @@ function fitButton(fit, framing) {
   return button;
 }
 
-function liveButton(live, following, acquiring) {
-  const button = element("button", "tool live");
+function followButton(follow, following, acquiring) {
+  const button = element("button", "tool follow");
   button.type = "button";
-  button.id = "live";
+  button.id = "follow";
   const dot = element("span", "dot");
-  const text = element("span", "text", "Live");
+  const text = element("span", "text", "Follow camera");
   button.append(dot, text);
-  button.addEventListener("click", () => live());
+  button.addEventListener("click", () => follow());
   const reflect = () => {
     button.hidden = !acquiring.value;
     button.classList.toggle("following", following.value);
-    text.textContent = following.value ? "Live" : "Back to live";
+    text.textContent = following.value ? "Follow camera" : "Back to camera";
     button.title = following.value
-      ? "The view follows the acquisition: it shows the newest plane as it arrives"
+      ? "The view follows the camera: it shows the newest plane as it arrives"
       : "The view stays where you put it. Press to follow the newest plane again";
   };
   following.listeners.push(reflect);
   acquiring.listeners.push(reflect);
   reflect();
   return button;
+}
+
+/** The badge beside the buttons above the picture. It says which mode the picture is in
+ * and where the microscope is: in Acquiring the tile and the plane. Saved has none. */
+function statusBadge() {
+  const badge = element("div", "status");
+  badge.id = "status";
+  const word = element("span", "word", "");
+  const where = element("span", "where", "");
+  badge.append(word, where);
+  let mode = null;
+  let progress = null;
+  const reflect = () => {
+    badge.hidden = mode !== "acquiring";
+    badge.className = `status ${mode ?? ""}`.trim();
+    if (badge.hidden) return;
+    word.textContent = "Acquiring";
+    where.textContent = progressWords(progress);
+    where.hidden = !where.textContent;
+  };
+  badge.setUi = (ui) => {
+    mode = ui.modes?.mode ?? null;
+    reflect();
+  };
+  badge.setProgress = (next) => {
+    progress = next ?? null;
+    reflect();
+  };
+  reflect();
+  return badge;
 }
 
 // -- a message on the picture, such as why a dropped folder did not open ---------
@@ -1123,7 +1219,10 @@ function emptyState(post) {
     const shown = acquisitions.filter((entry) => entry.shown);
     const waiting = shown.filter((entry) => entry.empty === true);
     let words = null;
-    if (acquisitions.length === 0) {
+    if (acquisitions.length === 0 && ui.modes?.mode === "saved" && ui.modes?.microscope === "acquiring") {
+      // The operator chose Saved while a run goes on, and nothing saved is listed.
+      words = ["Nothing saved is listed", "A run is being acquired. Choose Acquiring at the top of the panel to see it."];
+    } else if (acquisitions.length === 0) {
       words = ["No acquisition yet", ui.openable
         ? "The next acquisition appears here as it is acquired. You can also open a dataset from disk, or drop its folder onto this window."
         : "The next acquisition appears here as it is acquired."];
@@ -1252,12 +1351,12 @@ class ControlPanel extends SidePanel {
     head.append(element("span", "title", "Volume Viewer"), parts.load, fold);
     // The volume view's own controls come before the channels: they are what was asked
     // for when 3D was chosen, and below the channels they were off the bottom of the window.
-    body.append(head, parts.acquisitions, parts.volume, parts.channels);
+    body.append(head, parts.modes, parts.acquisitions, parts.volume, parts.channels);
     this.addBody(body);
   }
 }
 
-export function mountPanel(viewer, { fit, live, framing, following, acquiring, post, contrast }) {
+export function mountPanel(viewer, { fit, follow, framing, following, acquiring, post, contrast }) {
   const manager = viewer.sidePanelManager;
   const location = new TrackableSidePanelLocation(
     { side: "right", col: 0, row: 0, flex: 1, size: 320, minSize: 260, visible: true },
@@ -1266,6 +1365,7 @@ export function mountPanel(viewer, { fit, live, framing, following, acquiring, p
   // that holds them is made anew each time it is unfolded.
   const parts = {
     load: loadButtons(post),
+    modes: modeSwitch(post),
     acquisitions: acquisitionsCard(viewer, post),
     channels: channelsCard(viewer, contrast),
     volume: volumeCard(viewer, fit),
@@ -1292,7 +1392,8 @@ export function mountPanel(viewer, { fit, live, framing, following, acquiring, p
   const overlay = element("div", "stage-overlay");
 
   const tools = element("div", "tools");
-  tools.append(viewSwitch(viewer, fit), fitButton(fit, framing), liveButton(live, following, acquiring));
+  const status = statusBadge();
+  tools.append(viewSwitch(viewer, fit), fitButton(fit, framing), followButton(follow, following, acquiring), status);
   overlay.appendChild(tools);
 
   const corner = element("div", "corner");
@@ -1359,8 +1460,15 @@ export function mountPanel(viewer, { fit, live, framing, following, acquiring, p
     },
     setUi(ui) {
       parts.load.setUi(ui);
+      parts.modes.setUi(ui);
       parts.acquisitions.setUi(ui);
+      status.setUi(ui);
       empty.setUi(ui);
+    },
+    /** How far the run being acquired has got, as Python says with every plane, or null. */
+    setProgress(progress) {
+      parts.acquisitions.setProgress(progress);
+      status.setProgress(progress);
     },
     setNotice: notice.setNotice,
   };
