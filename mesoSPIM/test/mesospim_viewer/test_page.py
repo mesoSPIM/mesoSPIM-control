@@ -267,6 +267,40 @@ def test_the_memory_the_viewer_may_use_reaches_the_engine_and_stays(pages, viewe
         viewers(gpu_memory_mb=0)
 
 
+def test_every_answer_to_what_the_page_reports_is_read_to_its_end(pages, viewers, tiles):
+    """The page tells Python where its view is with every move. A browser keeps the
+    buffers of an answer that nobody read until it tidies its memory. With the answers
+    left unread the Volume Viewer window grew by megabytes a minute for as long as the
+    view kept moving: while a run or a preview was followed, or the planes stepped through."""
+    view = viewers()
+    view.add(tiles[0], layer="overview")
+    page, errors = pages.open(view.start())
+    pages.drawn(page, layers=2)
+    # From here on every answer the page is given is noted, to be asked later whether it was read.
+    page.evaluate("""() => {
+      window.__answers = [];
+      const stock = window.fetch.bind(window);
+      window.fetch = (...given) => stock(...given).then((answer) => {
+        window.__answers.push([String(given[0]), given[1]?.method ?? 'GET', answer]);
+        return answer;
+      });
+    }""")
+    moved = []
+    view.on_view(moved.append)
+    for step in range(6):
+        page.evaluate("""(step) => { const n = window.viewer.navigationState;
+          const at = Float32Array.from(n.position.value); at[0] += step + 1; n.position.value = at; }""", step)
+        time.sleep(0.3)
+    assert until(lambda: len(moved), lambda count: count >= 2) >= 2, "the moves were reported"
+    reports = until(
+        lambda: page.evaluate("() => window.__answers.filter((one) => one[1] === 'POST').map((one) => [one[0], one[2].bodyUsed])"),
+        lambda seen: len(seen) >= 2 and all(used for _, used in seen),
+    )
+    assert len(reports) >= 2 and all(route == "/api/view" for route, _ in reports)
+    assert all(used for _, used in reports), f"an answer was left unread: {reports}"
+    assert not errors, errors
+
+
 def test_a_viewer_left_to_choose_asks_the_page_which_graphics_card_it_draws_on(pages, viewers, tiles, monkeypatch):
     """A computer may have two graphics cards, and only the page knows which one draws
     it. So the page names its card, and the viewer answers with that card's share."""

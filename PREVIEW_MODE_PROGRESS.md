@@ -54,37 +54,39 @@ demo mode, which also found the demo camera's Live frame rate the same with the
 viewer closed and open (5.00 a second both ways; the demo camera is slow, so this
 says little about a real one).
 
-**The memory question, as far as it got.** The two-hour run did not level off:
-the page's process went from 212 to about 480 MB and mesoSPIM's side from 554 to
-about 790 MB, both in a straight line. What was found:
+**The memory question: found and fixed.** The two-hour run did not level off: the
+page's process went from 212 to 504 MB and mesoSPIM's side from 554 to 805 MB,
+both in a straight line, while the preview itself stayed at 271 MB. It was not the
+preview: a saved acquisition whose view steps through its depths did the same, and
+a picture standing still did not. Two causes, both older than this work:
 
-- It is not the preview. With no preview at all, a saved acquisition whose view
-  steps through its depths four times a second makes the page's process grow by
-  8 to 10 MB a minute, also when the page moves its own view and Python says
-  nothing, and also with the panel and all overlays hidden. With the picture
-  standing still it does not grow. So it is in the engine or the window's browser
-  (Qt WebEngine 5.15, Chrome 83) when new planes are drawn, and it was there
-  before this work. The cause is **not found**. The page's JavaScript memory is
-  flat in a current Chromium, so it is memory outside of that.
-- One cause on the Python side was found and fixed (in `window.py`, **committed
-  with this page, with only a short measurement behind it and no test run**):
-  with Qt's browser loaded, every Python thread that starts and ends leaves about
-  7 KB behind, and the window made a thread for every look at the disk, once a
-  second. It keeps one thread now. An idle viewer went from +1.10 to +0.08 MB a
-  minute.
-- The Python side still grows by 1 to 2.5 MB a minute while the page is busy
-  (about 5 KB for every position the page reports). Not explained; the web server
-  opens only a handful of connections, so it is not its threads.
+- **The page never read the answers to what it reports.** It tells Python where
+  its view is with every move (`post` in `main.js`), and a browser keeps the
+  buffers of an unread answer until it tidies its memory. Shown directly: with a
+  still picture, four reports a second with the answer left unread made the page's
+  process grow by 7.5 MB a minute, and with the answer read it stayed flat. `post`
+  reads every answer to its end now. `test_page.py` has a test for it, which fails
+  on the page as it was.
+- **A thread for every look at the disk.** With Qt's browser loaded, every Python
+  thread that starts and ends leaves about 7 KB behind (1200 threads: 8.5 MB; in a
+  plain Qt window nothing). The window made one a second. It keeps one thread now
+  (`window.py`). An idle viewer went from +1.10 to +0.08 MB a minute.
+
+With both fixes, a preview run of the same kind: the page's process between 199
+and 218 MB and mesoSPIM's side between 553 and 556 MB from minute 8 to minute 24,
+where they had risen by about 2.5 and 2.2 MB a minute before. The window tests
+pass with the change (12 of 12). The acceptance criterion "the page's memory use is
+steady over 30 minutes of Preview" can be taken as met in the rehearsal; check 14
+of the list for the microscope looks at it once more with a real camera.
 
 **The rehearsal's odd figures for moving** are explained in part: only the very
 first movement after the window opens is slow (two frames a second for three
 seconds), every later one runs at thirty. The rehearsal now reports the first move
 on its own. Why the first one is slow is not known; it was so before this work.
 
-**Still to do, none of it needing the microscope:** run the window tests
-(`MESOSPIM_VIEWER_QT_TESTS=1`) and the rehearsal once more after the last change to
-`window.py`; find the cause of the page's memory rise when planes are stepped
-through; a look at Preview by a person.
+**Still to do, none of it needing the microscope:** a look at Preview by a person,
+in demo mode (`python mesoSPIM/mesoSPIM_Control.py -D`, View > Open Volume Viewer,
+press Live, move the stage; the specimen is centred where the stage reads zero).
 
 Everything was run on the microscope PC in this session, in demo mode and in the
 rehearsals. The real camera, stage and lasers were not used.

@@ -75,16 +75,36 @@ const KEEP_VIEW_MS = 5000;
 async function fetchState(held, wait) {
   const query = `since=${held.version}&events=${held.sequence}&follow=${held.follow}&stage=${held.stage ?? -1}&wait=${wait}`;
   const response = await fetch(`/api/state?${query}`);
-  if (!response.ok) throw new Error(`state: ${response.status}`);
+  if (!response.ok) {
+    await response.text().catch(() => undefined); // read to its end all the same (see post)
+    throw new Error(`state: ${response.status}`);
+  }
   return response.json();
 }
 
+/**
+ * Report something to Python. Resolves to `{ ok, status, json() }`, or to undefined
+ * when Python did not answer.
+ *
+ * The answer is always read to its end, also when nobody wants it. A browser keeps
+ * the buffers of an answer that was not read until it tidies its memory, which it
+ * rarely does for a page that makes as little rubbish as this one. The view's place
+ * is reported with every move, so the window's page grew by about 2.5 MB a minute
+ * while a preview or a run was followed, and by 8 MB a minute while the planes were
+ * stepped through, for as long as that went on (measured in the Volume Viewer
+ * window, 2026-12-18).
+ */
 export function post(route, payload) {
   return fetch(route, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload ?? {}),
-  }).catch(() => undefined);
+  })
+    .then(async (response) => {
+      const text = await response.text();
+      return { ok: response.ok, status: response.status, json: async () => JSON.parse(text) };
+    })
+    .catch(() => undefined);
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
