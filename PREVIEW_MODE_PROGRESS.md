@@ -17,8 +17,74 @@ upstream's `release/candidate-py312` at `f9bde59`. No pull request is open.
 | 1 | Orientation aids: the box, the tile outlines, the blue outline | Done, pushed |
 | 2 | The three modes: the switch, Acquiring and Saved | Done, pushed |
 | 3 | Preview, in memory, on the demo camera | **Written, tested, pushed.** Two things are open before it can be merged: the gate on a real microscope, and one measurement (the page's memory, below) |
-| 4 | Previews on disk | Not started |
-| 5 | The checklist for the microscope | Not started |
+| 4 | Previews on disk | **Written, tested, pushed** (`13941c4`). Tried in the tests, the rehearsal and demo mode; not with a real camera and stage |
+| 5 | The checklist for the microscope | **Written** (`WINDOWS_CHECK.md`, "Preview: the checks on the microscope itself") |
+
+**What is left is testing on the microscope itself**: the fourteen checks of that
+section, of which the first, the Live frame rate with the viewer closed and open, is
+the gate. The section "Later the same day" below says what was added after the rest
+of this page was written; where the two disagree, that section is the newer one.
+
+## Later the same day: Packages 4 and 5, and the memory question
+
+**Package 4.** A preview is saved as it is made, into
+`volume_viewer['preview_folder']`, in a folder named by its start time
+(`preview.json` and one OME-Zarr store for each laser). **Without a
+`preview_folder` no preview is made now**, and the switch says why. The page is
+still answered from memory; `Previews` writes changed blocks in a thread of its own
+(`mesospim-preview-write`), lets saved blocks go from memory (256 MB stay for each
+laser) and reads them back from their files. The panel has a *Previews* list
+(choose one, remove an earlier one, change the limit). Over the limit the oldest
+is removed, never the one being made or the one looked at. `test_preview_disk.py`
+has 24 tests. Choices made here, open to being overruled:
+
+- On disk a store is described once, as an array 65536 blocks long either side of
+  zero, so a block keeps its file name. The page is given the smaller, growing
+  view as before.
+- A laser's folder is named `488.zarr`, not `488 nm.zarr` as in the plan's sketch.
+- The limit the operator chose is kept in `settings.json` in the preview folder.
+- Removing a preview asks twice (the x turns into "Delete?").
+- The frame the camera sees now is not saved, only the kept frames.
+- `config/demo_config.py` saves its previews in `D:/tmp/mesoSPIM_previews`.
+
+**Checked:** the whole suite (554 passed, then one panel test updated for the new
+box and passing), the PC rehearsal 12 of 12 ("on disk it was written out, found
+again, and no file was left open"), and `demo_mode_check.py` against mesoSPIM in
+demo mode, which also found the demo camera's Live frame rate the same with the
+viewer closed and open (5.00 a second both ways; the demo camera is slow, so this
+says little about a real one).
+
+**The memory question, as far as it got.** The two-hour run did not level off:
+the page's process went from 212 to about 480 MB and mesoSPIM's side from 554 to
+about 790 MB, both in a straight line. What was found:
+
+- It is not the preview. With no preview at all, a saved acquisition whose view
+  steps through its depths four times a second makes the page's process grow by
+  8 to 10 MB a minute, also when the page moves its own view and Python says
+  nothing, and also with the panel and all overlays hidden. With the picture
+  standing still it does not grow. So it is in the engine or the window's browser
+  (Qt WebEngine 5.15, Chrome 83) when new planes are drawn, and it was there
+  before this work. The cause is **not found**. The page's JavaScript memory is
+  flat in a current Chromium, so it is memory outside of that.
+- One cause on the Python side was found and fixed (in `window.py`, **committed
+  with this page, with only a short measurement behind it and no test run**):
+  with Qt's browser loaded, every Python thread that starts and ends leaves about
+  7 KB behind, and the window made a thread for every look at the disk, once a
+  second. It keeps one thread now. An idle viewer went from +1.10 to +0.08 MB a
+  minute.
+- The Python side still grows by 1 to 2.5 MB a minute while the page is busy
+  (about 5 KB for every position the page reports). Not explained; the web server
+  opens only a handful of connections, so it is not its threads.
+
+**The rehearsal's odd figures for moving** are explained in part: only the very
+first movement after the window opens is slow (two frames a second for three
+seconds), every later one runs at thirty. The rehearsal now reports the first move
+on its own. Why the first one is slow is not known; it was so before this work.
+
+**Still to do, none of it needing the microscope:** run the window tests
+(`MESOSPIM_VIEWER_QT_TESTS=1`) and the rehearsal once more after the last change to
+`window.py`; find the cause of the page's memory rise when planes are stepped
+through; a look at Preview by a person.
 
 Everything was run on the microscope PC in this session, in demo mode and in the
 rehearsals. The real camera, stage and lasers were not used.

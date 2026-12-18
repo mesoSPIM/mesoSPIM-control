@@ -107,7 +107,12 @@ def make_window_class():
             # at the watched folder once a second, and whatever the microscope
             # feeds in. Neither may ever hold up the window, or the acquisition.
             self._closing = False
+            # One thread looks at the disk whenever the timer asks. A thread of its own
+            # for every look, once a second, cost the program about a megabyte a minute
+            # for good: with Qt's browser loaded, every thread that starts and ends
+            # leaves a few kilobytes behind (measured on Windows, 2026-12-18).
             self._polling: threading.Thread | None = None
+            self._poll_asked = threading.Event()
             # Unbounded, so that handing something over never waits: the start and
             # the end of a stack are few, and frames are passed over when the
             # viewer falls behind (see add_plane).
@@ -281,13 +286,23 @@ def make_window_class():
         # -- the look at the disk ------------------------------------------------------
 
         def poll(self) -> None:
-            """One look at the disk, in the background; a look still going on is left to finish."""
+            """One look at the disk, in the background; a look still going on is left to
+            finish, and another follows it."""
             if self._closing:
                 return
-            if self._polling is not None and self._polling.is_alive():
-                return
-            self._polling = threading.Thread(target=self._poll_now, name="mesospim-view-poll", daemon=True)
-            self._polling.start()
+            if self._polling is None or not self._polling.is_alive():
+                self._polling = threading.Thread(target=self._poll_on, name="mesospim-view-poll", daemon=True)
+                self._polling.start()
+            self._poll_asked.set()
+
+        def _poll_on(self) -> None:
+            """Look at the disk each time it is asked for, until the window closes."""
+            while True:
+                self._poll_asked.wait()
+                self._poll_asked.clear()
+                if self._closing:
+                    return
+                self._poll_now()
 
         def _poll_now(self) -> None:
             try:
@@ -354,6 +369,7 @@ def make_window_class():
             self._feed.put_nowait(("stop",))
             self._feeder.join(timeout=1.0)
             if self._polling is not None:
+                self._poll_asked.set()  # woken, to see that the window is closing
                 self._polling.join(timeout=1.0)
             self.viewer.stop()
             # A closed window is only hidden, and its page would go on running unseen:
