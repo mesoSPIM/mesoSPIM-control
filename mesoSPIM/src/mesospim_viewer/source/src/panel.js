@@ -1086,7 +1086,17 @@ function axisSlider(viewer, axis, id, describe, changed) {
     // Bounds run from the first voxel's near edge to the last one's far edge
     // (-0.5 .. n - 0.5), so voxel i is centred on i and the slider steps
     // through the voxel indices 0 .. n - 1.
-    return { index, low: Math.round(low + 0.5), high: Math.round(high - 0.5), scale: space.scales[index], unit: space.units[index] };
+    const found = { index, low: Math.round(low + 0.5), high: Math.round(high - 0.5), scale: space.scales[index], unit: space.units[index] };
+    if (axis === "z" && exploredDepth !== null && found.unit === "m") {
+      // A preview: the slider runs over the depths that were explored, not over all
+      // the room its store has, and it reads the depth of the stage itself.
+      const first = Math.round((exploredDepth[0] * 1e-6) / found.scale);
+      const last = Math.round((exploredDepth[1] * 1e-6) / found.scale) - 1;
+      found.low = Math.max(found.low, Math.min(first, found.high));
+      found.high = Math.min(found.high, Math.max(last, found.low));
+      found.stage = true;
+    }
+    return found;
   };
   const reflect = () => {
     const found = where();
@@ -1114,8 +1124,13 @@ function axisSlider(viewer, axis, id, describe, changed) {
   // A time point more is said by Python, and changes nothing in the engine's own space.
   if (axis === "t") onLayersChanged(reflect);
   reflect();
+  box.reflect = reflect;
   return box;
 }
+
+// In Preview: the depths that were explored, from the first to past the last, in
+// micrometres as the stage reads them; null in the other modes.
+let exploredDepth = null;
 
 const micrometres = (metres) => {
   const um = metres * 1e6;
@@ -1137,13 +1152,21 @@ function sliders(viewer) {
   bar.appendChild(
     axisSlider(viewer, "t", "slider-t", (value, found) => `${value - found.low + 1} / ${found.high - found.low + 1}`, changed),
   );
-  bar.appendChild(
-    axisSlider(viewer, "z", "slider-z", (value, found) => {
-      const count = found.high - found.low + 1;
-      const depth = found.unit === "m" ? `${micrometres((value - found.low) * found.scale)}${SEPARATOR}` : "";
-      return `${depth}${value - found.low + 1} / ${count}`;
-    }, changed),
-  );
+  const depths = axisSlider(viewer, "z", "slider-z", (value, found) => {
+    const count = found.high - found.low + 1;
+    // Of an acquisition: how deep into the stack. Of a preview: where the stage was.
+    const from = found.stage ? 0 : found.low;
+    const depth = found.unit === "m" ? `${micrometres((value - from) * found.scale)}${SEPARATOR}` : "";
+    return `${depth}${value - found.low + 1} / ${count}`;
+  }, changed);
+  bar.appendChild(depths);
+  /** In Preview, the depths that were explored (low and high, in micrometres); null otherwise. */
+  bar.setExplored = (range) => {
+    const next = Array.isArray(range) && range[1] > range[0] ? [range[0], range[1]] : null;
+    if (JSON.stringify(next) === JSON.stringify(exploredDepth)) return;
+    exploredDepth = next;
+    depths.reflect();
+  };
   changed();
   return bar;
 }
@@ -1538,7 +1561,11 @@ export function mountPanel(viewer, { fit, follow, framing, following, acquiring,
   const empty = emptyState(post);
   // Along the bottom, clear of the engine's scale bar at the left: the sliders.
   const bottom = element("div", "bottom");
-  bottom.append(sliders(viewer));
+  const bars = sliders(viewer);
+  bottom.append(bars);
+  // What the depth slider runs over in Preview: the box Python draws around what was explored.
+  const explored = { mode: null, box: null };
+  const reflectExplored = () => bars.setExplored(explored.mode === "preview" ? explored.box?.z ?? null : null);
   // What is under the pointer is said in one fixed place, in the corner under the help
   // button, where the eye finds it without following the pointer.
   overlay.append(loadingBar(viewer), notice, empty, readout(viewer), bottom);
@@ -1582,11 +1609,15 @@ export function mountPanel(viewer, { fit, follow, framing, following, acquiring,
       parts.acquisitions.setStage(stage);
       status.setStage(stage);
       aids.set(stage?.aids ?? null);
+      explored.box = stage?.aids?.box ?? null;
+      reflectExplored();
     },
     setUi(ui) {
       parts.load.setUi(ui);
       parts.modes.setUi(ui);
       parts.preview.setUi(ui);
+      explored.mode = ui.modes?.mode ?? null;
+      reflectExplored();
       parts.channels.setUi(ui);
       follows.setUi(ui);
       parts.acquisitions.setUi(ui);

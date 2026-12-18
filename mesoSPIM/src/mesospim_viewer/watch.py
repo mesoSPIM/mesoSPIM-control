@@ -726,8 +726,8 @@ class Library:
         new name, and the earlier one stays until the new one's picture is up.
         """
         preview = self.previews.current if self.previews is not None else None
-        if preview is None:
-            return
+        if preview is None or self.previews.beginning:
+            return  # none yet, or Live has just begun and the new one has no frame yet
         if preview is not self._preview_shown:
             self._take_preview_off()
             self._preview_shown = preview

@@ -3,8 +3,9 @@
 The window is always in one of them, and the switch at the top of the panel
 says which. Acquiring holds the run in progress and nothing else. Saved holds
 what is on disk: the runs that are over and the datasets the operator opened.
-(Preview, the picture built from the camera while mesoSPIM's Live is on, is not
-built yet: it is on the switch, and cannot be chosen.)
+(Preview, the picture built from the camera while mesoSPIM's Live is on, has
+tests of its own in ``test_preview_mode.py``. A library that was not given what
+makes previews, as in most tests here, shows it on the switch as unavailable.)
 
 The window goes to Acquiring when a run starts and to Saved when it ends. The
 operator can choose a mode by hand, and a run goes on being followed whichever

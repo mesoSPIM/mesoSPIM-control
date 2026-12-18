@@ -223,8 +223,8 @@ p.positions.hint { padding: 8px 10px; }
 .card.preview { border-color: rgba(63, 185, 80, 0.55); }
 .card.preview h2 { color: #7ee787; margin-bottom: 2px; }
 .card.preview h3 { margin: 12px 0 0 0; font-size: 11px; font-weight: 600; color: var(--text-muted); }
-.card.preview .row.labelled > .label { flex: 0 0 96px; }
-.card.preview .row.labelled > .reading { flex: 0 0 74px; }
+.card.preview .row.labelled > .label { flex: 0 0 122px; white-space: nowrap; }
+.card.preview .row.labelled > .reading { flex: 0 0 70px; white-space: nowrap; }
 /* The channel the camera is on, among the channels of a preview. */
 .channel .now {
   flex: 0 0 auto; margin-right: 8px; padding: 1px 7px; border-radius: 9px;

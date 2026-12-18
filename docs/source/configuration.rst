@@ -445,6 +445,16 @@ in finer detail, or lower when another program needs the card. Keep
 ``gpu_memory_MB`` well below the memory the graphics card has, and leave room
 in the computer's memory for the camera and the file writer.
 
+The section also says whether the viewer builds a preview while mesoSPIM's
+Live is on (see :doc:`volume_viewer`, "A preview"). It does, unless you
+switch it off:
+
+.. code-block:: python
+
+   volume_viewer = {
+       'preview': False,   # the viewer ignores Live; Preview is dimmed on its switch
+   }
+
 stages / zoom / ETL
 ~~~~~~~~~~~~~~~~~~~~
 

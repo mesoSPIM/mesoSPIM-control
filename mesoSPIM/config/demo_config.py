@@ -21,3 +21,8 @@ startup.update({
     'file_prefix': '',
     'file_suffix': '000001',
 })
+
+# The demo camera shows a made-up specimen in Live, placed in space: driving the stage
+# shows another part of it. This is for trying the Volume Viewer's preview without a
+# microscope. Set it to False to get the moving stripes back.
+camera_parameters['demo_specimen'] = True

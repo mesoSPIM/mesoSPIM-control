@@ -421,7 +421,41 @@ class mesoSPIM_DemoCamera(mesoSPIM_GenericCamera):
             from .utils.etl_autoadjust import sim_image_from_state
             # displayed image = raw.T[::-1], so raw = displayed[::-1].T
             return sim_image_from_state(self.state, self.cfg, (self.x_pixels, self.y_pixels))[::-1].T
+        if self.cfg.camera_parameters.get('demo_specimen', False):
+            image = self._create_specimen_image()
+            if image is not None:
+                return image
         return self._create_random_image()
+
+    def _create_specimen_image(self):
+        '''A made-up specimen as seen at the current stage position, laser and zoom, or
+        None if it cannot be made.
+
+        Switched on with 'demo_specimen': True in camera_parameters of a demo
+        configuration. The moving stripes look the same wherever the stage is. With
+        this, driving the stage in Live shows another part of something, so that the
+        Volume Viewer's preview can be tried without a microscope. The specimen is an
+        egg a few millimetres across, centred where the stage reads zero.
+        '''
+        try:
+            from .mesospim_viewer import specimen
+            from .utils.acquisitions import stack_origin_um
+            position = self.state['position']
+            place = stack_origin_um(
+                {'x_pos': position['x_pos'], 'y_pos': position['y_pos'], 'z_start': position['z_pos']}, self.cfg)
+            pixel = float(self.cfg.pixelsize[self.state['zoom']])
+            laser = str(self.state['laser'])
+            # The displayed image is raw.T[::-1], with (x_pixels, y_pixels) as rows and
+            # columns. It is made four times coarser and blown up again: quick enough for
+            # a large camera, and the preview keeps one pixel in a few anyway.
+            rows, columns = self.x_pixels, self.y_pixels
+            coarse = 4
+            small = specimen.frame_at(place, (-(-rows // coarse), -(-columns // coarse)), pixel * coarse, laser)
+            displayed = small.repeat(coarse, axis=0).repeat(coarse, axis=1)[:rows, :columns]
+            return np.ascontiguousarray(displayed[::-1].T)  # raw = displayed[::-1].T
+        except Exception:
+            logger.debug('The demo camera could not draw its made-up specimen', exc_info=True)
+            return None
 
     def get_live_image(self):
         return [self.get_image()]

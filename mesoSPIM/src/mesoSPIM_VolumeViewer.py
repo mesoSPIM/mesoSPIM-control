@@ -9,7 +9,8 @@ dataset on disk is opened from the window itself, with its **Open…** button.
 The window itself is the ``mesospim_viewer`` package beside this module, a
 neuroglancer page driven from Python. From disk it reads OME-Zarr, as the
 ``MP_OME_Zarr_Writer`` saves it (one store per tile and channel). The stack that is being acquired is shown from the
-camera's frames, whatever format the run is saved in.
+camera's frames, whatever format the run is saved in. While mesoSPIM's Live is on, the
+window builds a preview: the camera's frames, put where the stage was.
 
 This module is all mesoSPIM-control holds of it: one line in mesoSPIM_Control.py
 calls ``prepare_qt`` before the QApplication exists, the menu action calls
@@ -584,7 +585,14 @@ class Feed(QtCore.QObject):
     * ``Core.sig_prepare_live`` and ``Core.sig_end_live``: Live, a snap or one of the
       alignment modes begins and ends. They tell the feed which "finished" is which;
     * ``Core.sig_time_lapse_cancelled``: a time lapse was stopped. If that happens
-      while it waits for its next time point, no "finished" follows.
+      while it waits for its next time point, no "finished" follows;
+    * ``Core.sig_position`` and ``Core.sig_zoom_in_progress``: the stage was read, and
+      the zoom is being changed. They are used while Live is on, for the preview.
+
+    While Live is on, the feed makes a preview (``mesospim_viewer.preview``): it notes
+    where the stage is with every frame and every reading of the stage, and hands the
+    window a thinned-out copy of the frame a few times a second. Only the operator
+    pressing Live begins a preview. A snap and the alignment modes begin none.
 
     The feed remembers what kind of activity began (``activity``): a run, a time lapse,
     Live, a snap, or one of the two alignment modes. Only the end of a run ends the

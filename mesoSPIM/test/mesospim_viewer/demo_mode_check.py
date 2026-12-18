@@ -10,7 +10,9 @@ what it lists and shows, and what the feed thinks the microscope is doing.
 
 What to expect (PREVIEW_MODE_PLAN.md, section 4.1):
 
-- the window opens in Saved, and a snap or Live leaves it there;
+- the window opens in Saved, and a snap leaves it there;
+- Live takes it to Preview, where the camera's frame is drawn and a frame is kept,
+  and it stays in Preview when Live is stopped;
 - a run takes it to Acquiring, where the run is the only entry;
 - Saved chosen by hand during the run lists what is on disk, and Acquiring chosen
   again shows the run;
@@ -22,7 +24,7 @@ It takes about four minutes and leaves a few small TIFF files in the folder. A w
 is on screen while it works; leave it alone.
 
 It was written on Linux, where it needs a virtual screen (``xvfb-run``) and stand-ins
-for a few things mesoSPIM only finds on Windows. It has not been run on Windows yet.
+for a few things mesoSPIM only finds on Windows. On Windows it runs as it is.
 """
 
 from __future__ import annotations
@@ -107,7 +109,11 @@ def main(argv: list[str]) -> int:
                 shown=[dataset.name for dataset in held.datasets if dataset.shown],
                 listed=[entry["name"] for entry in (held._offered or [])],
                 activity=feed().activity, core=ex.state["state"],
+                layers=held.viewer.layers,
             )
+            previews = feed().previews
+            if previews is not None:
+                facts["kept"] = previews.kept
         print(f"  {step}: " + ", ".join(f"{key}={value}" for key, value in facts.items()), flush=True)
 
     def a_row(name: str, planes: int) -> None:
@@ -132,6 +138,10 @@ def main(argv: list[str]) -> int:
         ex.run_live()
         spin(5)
         note("Live is on")
+        # The stage is moved a little, as an operator would: another plane to keep.
+        ex.sig_move_relative.emit({"z_rel": 100})
+        spin(4)
+        note("Live, after the stage was moved by 100 um in z")
         ex.sig_state_request.emit({"state": "idle"})
         wait(lambda: feed().activity is None, 10)
         spin(1)

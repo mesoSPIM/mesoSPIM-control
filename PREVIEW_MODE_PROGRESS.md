@@ -4,9 +4,10 @@ This is the hand-over for `PREVIEW_MODE_PLAN.md`. Read the plan first; this page
 says how far the work has got, what was found on the way, and what to do next. A
 prompt for starting the next session is at the end.
 
-Written on 2026-12-18. The work is on the fork `thomdehoog/mesoSPIM-control`,
-branch `claude/loving-dijkstra-pki6sn`, built on upstream's
-`release/candidate-py312` at `f9bde59`. No pull request is open.
+Written on 2026-12-18, after a session on the microscope PC (Windows 11, RTX 5080,
+the benchtop mesoSPIM's computer). The work is on the fork
+`thomdehoog/mesoSPIM-control`, branch `claude/loving-dijkstra-pki6sn`, built on
+upstream's `release/candidate-py312` at `f9bde59`. No pull request is open.
 
 ## Where it stands
 
@@ -15,12 +16,12 @@ branch `claude/loving-dijkstra-pki6sn`, built on upstream's
 | 0 | Free the word "preview" in the code | Done, pushed |
 | 1 | Orientation aids: the box, the tile outlines, the blue outline | Done, pushed |
 | 2 | The three modes: the switch, Acquiring and Saved | Done, pushed |
-| 3 | Preview, in memory, on the demo camera | **Begun.** About a quarter is written; nothing of it reaches the operator yet |
+| 3 | Preview, in memory, on the demo camera | **Written, tested, pushed.** Two things are open before it can be merged: the gate on a real microscope, and one measurement (the page's memory, below) |
 | 4 | Previews on disk | Not started |
 | 5 | The checklist for the microscope | Not started |
 
-Nothing has been tried on a microscope PC yet. Everything below was checked in a
-Linux container.
+Everything was run on the microscope PC in this session, in demo mode and in the
+rehearsals. The real camera, stage and lasers were not used.
 
 ## The commits, oldest first
 
@@ -29,184 +30,206 @@ Linux container.
    code: `running.py`, `RunningStack`, `add_running`, `/running/running-N/`.
 3. `1937f8a` A bug fix that was not in the plan. On the map of a run, a finished
    tile fell back to "next" about 15 seconds after its stack was handed over to
-   disk. The outlines of Package 1 are drawn from the same states.
+   disk.
 4. `726b79f` Package 1.
 5. `939bbef` Package 2.
-6. The commit that adds this page: the first pieces of Package 3 (see below) and
-   `demo_mode_check.py`.
+6. `2835ba6` The first pieces of Package 3 (the store, the keep rule, the made-up
+   specimen), `demo_mode_check.py`, and the first version of this page.
+7. `5ae468e` Package 3, first half: the feed, the third mode in the library, the
+   engine's `mesospim.changed` message, and the page.
+8. The commit that brings this page up to date: the demo camera's specimen, the
+   preview rehearsal, the tests, the docs, and what the first try on screen found.
 
-## What each finished package does
+## What was checked on the microscope PC before any change
 
-**Package 1.** A thin box around everything shown, an outline for every tile (on
-the floor of the box in 3D), and in 3D a second blue outline around the newest
-plane of a run. `Library._outline` works them out, `Viewer.aids` sends them, the
-page draws them: `source/src/aids.js` in 3D (one annotation layer of the engine)
-and `aidOutlines` in `tilemap.js` in 2D.
+- **The viewer's tests, with the window tests on:** 503 passed, none failed, none
+  skipped.
+- **The rehearsal** (`python -m mesoSPIM.test.mesospim_viewer.rehearsal`): 10 of 11.
+  - "Panning drew no frames", which failed in the Linux container, passes here. It
+    was the virtual screen.
+  - "Data from the microscope's own writer" failed here as well. The fault was in
+    the rehearsal, not in the viewer: it wrote the writer's stores one folder too
+    deep. Fixed; the step passes now.
+- **`demo_mode_check.py`**, first run on Windows: every rule of section 4.1 of the
+  plan held for Acquiring and Saved. It needed no change to run on Windows.
+- **The checks by hand** (check 18 and the mode checks in
+  `docs/source/volume_viewer.rst`) were **not done**. The owner asked for the session
+  to go on without them. They are still worth doing once, by eye.
 
-**Package 2.** The switch with Preview, Acquiring and Saved at the top of the
-panel. Preview is on the switch and cannot be chosen yet.
+## What Package 3 does now
 
-- `Library` (`watch.py`) holds `mode` and `microscope`. `_settle_mode` brings the
-  mode in line with the microscope, `_belongs` says which acquisitions a mode
-  holds, and an acquisition of another mode is taken off the picture and
-  remembered (`Dataset.parked`).
-- `Feed` (`mesoSPIM_VolumeViewer.py`) remembers what the microscope began
-  (`activity`): a run, a time lapse, Live, a snap or an alignment mode. Only the
-  end of a run ends the run in the viewer.
-- The page keeps the view across a change of mode (`rememberView` and
-  `restoreView` in `camera.js`, `seen.keep` in `main.js`).
-- The old Live switch and `collecting` are gone. The route is `/api/mode`.
+Press Live in mesoSPIM with the Volume Viewer open. The window goes to Preview. The
+camera's frame is drawn at the place of the stage with a blue outline, some of the
+frames are kept and put where the stage was, and driving around paints a rough
+volume. When Live stops the preview stays. A run that starts takes the window to
+Acquiring. Section "A preview" of `docs/source/volume_viewer.rst` describes it for
+the operator.
 
-## What was checked, and how
+Where the pieces are:
 
-- **The viewer's tests:** 470 pass, 10 are skipped (they drive the real Qt window
-  and need a screen). `python -m pytest test/mesospim_viewer -q` from `mesoSPIM/`.
-- **The real Qt window, with its built-in browser** (Qt WebEngine 5.15), on a
-  virtual screen: `test_window.py` with `MESOSPIM_VIEWER_QT_TESTS=1`, and the
-  rehearsal `python -m mesoSPIM.test.mesospim_viewer.rehearsal`. With Package 2
-  the rehearsal gives the same result as before it: 9 of 11 steps pass. The two
-  that fail ("Data from the microscope's own writer" and "panning drew no
-  frames") fail the same way on the code before Package 2, and so does one
-  window test ("the page has a process of its own"). They look like effects of
-  drawing in software on a virtual screen. **Run these on the microscope PC**: if
-  "Data from the microscope's own writer" fails there too, it is a real problem
-  that was there before this work.
-- **mesoSPIM's demo mode**, with the new `demo_mode_check.py`. It starts the real
-  mesoSPIM-control in demo mode and does a snap, Live, a run and a time lapse.
-  Every rule of section 4.1 of the plan held for Acquiring and Saved: a snap and
-  Live leave the window in Saved, a run takes it to Acquiring and back, Saved
-  chosen by hand during a run and Acquiring chosen again both work, and a time
-  lapse stays in Acquiring between its time points, also across a snap.
+- **`mesoSPIM_VolumeViewer.py`, `Feed`.** Holds one `Previews` object, outside the
+  window, so a window opened in the middle of Live joins. `on_prepare_live` with
+  the state `'live'` begins a preview. `on_live_frame` notes the stage position
+  with every frame and hands a thinned frame to the window four times a second.
+  `on_position` (`Core.sig_position`) and `on_zoom_in_progress` feed the keep rule.
+  `camera_place` reads the place, pixel size, laser, zoom, rotation and zeros from
+  mesoSPIM's state. `preview_enabled` reads `volume_viewer['preview']`.
+- **`window.py`.** `use_previews`, `begin_preview`, `preview_frame`, `end_preview`:
+  each only queues work for the window's own thread. `stage` now also tells the
+  library where the camera looks.
+- **`watch.py`, `Library`.** The third mode. `_settle_mode` knows "preview" as a
+  mode of the microscope: from pressing Live until a run starts. `_put_preview_on`
+  shows each laser's two stores with `add_running(kind="preview")`, announces
+  changed blocks with `running_changed`, and gives a store that has grown to the
+  page under a new name while the earlier one retires. `_preview_aids` draws the
+  box around what was explored together with the plan, the plan's tiles as planned,
+  and the camera's frame in blue. `_point` has the view follow the camera in x, y
+  and z.
+- **`server.py`, `viewer.py`.** The route `/api/preview` for the three settings,
+  `Viewer.preview` and `Viewer.on_preview`, and the stage position travelling with
+  the camera's place.
+- **The engine** (`source/src/engine/worker_landed.js`). `mesospim.changed` queues a
+  block again and sets `staleFrontendCopy` on it, so the page keeps the copy it
+  shows until the new one has arrived. `landed.js` has `changed` and `changedIn`;
+  `main.js` handles the event type `changed` and, on `resync`, reads every block of
+  the stores named `preview-...` again.
+- **The page.** `panel.js`: the Preview box (`previewCard`), the green badge with
+  the stage position, the word "now" on the channel of the laser on the camera,
+  and the depth slider running over the explored depths. `camera.js`: Fit frames
+  the explored box (`setFitBox`), and following goes across the picture as well
+  as in depth.
+- **The demo camera** (`mesoSPIM_Camera.py`). With
+  `camera_parameters['demo_specimen'] = True`, which `config/demo_config.py` now
+  sets, Live shows the made-up specimen at the stage position. The simulated image
+  at galvo amplitude 0 is untouched, and so are the stripes of a run.
+- **The rehearsals.** `python -m mesoSPIM.src.mesospim_viewer.demo --preview`
+  (add `--window` for the Qt window) drives a pretend stage through the specimen.
+  The PC rehearsal has a twelfth step for it, and `demo_mode_check.py` now expects
+  Preview when Live is pressed.
+- **Tests.** `test_preview_mode.py` (37 tests): the listening, the mode, the store
+  on the picture, the settings, the demo camera, the rehearsal's path, and in the
+  page the switch, the box, the badge, Fit, the slider, and that a block written
+  again never leaves the picture blank. That last test was checked by breaking
+  the mechanism on purpose: it fails then.
 
-## What Package 1 found out first (the plan asked for it)
+## The decisions of Package 3
 
-- Annotation boxes and lines look right in 3D and turn and zoom with the data.
-- Changing a few lines takes under a millisecond and causes one redraw of the 3D
-  picture, the same redraw that follows any move of the camera.
-- Rewriting all lines of a run of 300 tiles took about 27 ms, so the page changes
-  only the lines that moved.
-- This was measured where 3D is drawn in software, and one 3D frame takes seconds
-  there whatever is drawn. **Whether a few updates a second feel smooth on a real
-  graphics card is still open.** It matters for Package 3, where the camera's
-  outline follows the stage.
+The first version of this page listed five choices and asked for the owner's
+agreement before building on them. The owner then asked for the session to finish
+without questions, so **all five were built on without being confirmed**. They
+are listed again so that they can still be overruled.
 
-## Package 3: what is written
-
-Three new files, all tested without a browser (`test_preview.py`, 23 tests pass):
-
-- `mesospim_viewer/preview.py`
-  - `PreviewStore`: one laser's image data, a zarr store held in memory. It is
-    cut into blocks of 16 x 128 x 128 voxels, any block can be written again, and
-    it carries a copy four times coarser. Only visited blocks exist.
-  - `Preview`: one preview. Its grid, and per laser a store of kept frames and a
-    second store that holds only the frame the camera sees now.
-  - `Previews`: decides when a new preview begins and which frames are kept.
-  - `Reading`: a store as the page reads it at one size.
-- `mesospim_viewer/specimen.py`: a made-up specimen in 3D (an egg full of blobs),
-  so that the demo camera can show something that depends on the stage position.
-- In `viewer.py`: `add_running(..., kind="preview")` and `running_changed`.
-
-Decisions taken in Package 3 so far. They are within what section 6 of the plan
-leaves open, but they are choices, so check that you agree:
-
-- **The store grows as exploring goes on.** The plan allows either declaring the
-  whole stage range or widening. Widening was chosen: the engine's own bounds then
-  stay close to what was explored, so Fit, the sliders and the 3D box need no
-  special case, and the page never asks for thousands of empty blocks. When the
-  store grows, the page is given it anew under a new name (`Reading`), and the old
-  one should be retired the way a running stack is.
-- **The frame the camera sees now is a store of its own** (`Laser.now`), on the
-  same grid, with blocks one plane deep. It is shown whether or not a frame is
-  kept. This is how "Preview still shows the camera's current frame" (plan 4.7)
-  can hold when nothing is kept.
+- **The store grows as exploring goes on**, and is given to the page anew under a
+  new name when it does. One consequence showed on screen: a store says it is
+  larger than what was written into it (room for a frame's width on each side, and
+  64 planes of depth), so Fit and the depth slider cannot go by the engine's own
+  bounds after all. Both now go by the explored box that Python sends.
+- **The frame the camera sees now is a store of its own**, shown whether or not a
+  frame is kept.
 - **The keep rule.** A frame becomes a candidate when the stage moved by a plane,
   when the time is up, or when another laser is on. It is kept only if the stage
   is read at the same place 0.3 s later, to within half a grid step.
 - **A zeroing is noticed** from the difference between `state['position']` and
   `state['position_absolute']`, and believed when two frames in a row show it.
-- **A preview in memory stops adding at 2 GB**, and says so. Package 4 replaces
-  this with the disk limit.
+- **A preview in memory stops adding at 2 GB**, and says so on the picture.
+  Package 4 replaces this with the disk limit.
 
-## Package 3: what is still to do
+Choices made in this session, also open to being overruled:
 
-Roughly in this order:
+- **Preview is available whenever `volume_viewer['preview']` is not `False`.** The
+  plan also wants it unavailable without a `preview_folder`. That belongs to
+  Package 4, where the folder comes in; until then there is nothing to save into.
+- **Pressing Live again takes the window back to Preview** even if the operator
+  had chosen Saved by hand. Live is "something new" in the sense of section 4.1.
+- **In Preview the camera's frame is outlined twice in 3D**: on the floor, as the
+  tile the microscope is at, and at its own depth. In 2D that floor outline is the
+  blue outline the plan asks for.
+- **The demo configuration switches the specimen on.** Anyone using
+  `config/demo_config.py` now sees the specimen in Live in place of the stripes.
+- **The settings are not remembered** across a restart of mesoSPIM. The plan asks
+  that only for the disk limit.
 
-1. **The feed** (`mesoSPIM_VolumeViewer.py`). On `sig_prepare_live` with the
-   state `'live'`, tell the window that a preview begins. During Live, hand over
-   the stage position with every frame and a thinned frame a few times a second.
-   Useful signals that already exist: `Core.sig_position` (every reading of the
-   stage) and `Core.sig_zoom_in_progress`. A `Previews` object should live with
-   the feed, outside the window, so that a window opened in the middle of Live
-   can join it.
-2. **The window and the library** (`window.py`, `watch.py`). A third mode,
-   `"preview"`: the microscope is in it while Live is on and after it has stopped,
-   until a run starts. In Preview no acquisition is listed. Show the current
-   preview's stores with `add_running(kind="preview")`, announce changed blocks
-   with `running_changed`, and send the aids (explored box together with the
-   plan, the plan's tiles as planned, the camera's frame as the blue outline).
-3. **The engine** (`source/src/engine/worker_landed.js`). A new message,
-   `mesospim.changed`, that reads one block again and keeps the old image until
-   the new one is there. The patch that does this for a whole source is in
-   `source/scripts/neuroglancer.mjs` (`staleFrontendCopy`); for one block it
-   should be enough to set that flag on a block the page holds and queue it
-   again. Then a new event type `changed` in `main.js`, and on `resync` all
-   blocks of stores named `preview-...` are read again.
-4. **The page.** Make Preview available on the switch. The Preview box in the
-   panel (the two sliders and the choice of detail), the channels with the word
-   "now", the green badge with the stage position, Follow camera in x and y, and
-   Fit to the explored box.
-5. **The demo camera** (`mesoSPIM_Camera.py`). Use `specimen.frame_at` when an
-   option in the demo configuration asks for it. Leave the simulated image at
-   galvo amplitude 0 as it is.
-6. **A rehearsal** in `demo.py`, the tests for the listening, and the docs.
-7. **The three measurements** the plan asks for (below).
+## The measurements the plan asks for
 
-## Measurements so far, for the pull request of Package 3
+Taken on the microscope PC on 2026-12-18.
 
-Taken in the container while other work was running, so treat them as rough.
-Repeat them on the microscope PC.
+- **Time on the GUI thread per frame, for a 5056 x 2960 frame.** Thinning takes
+  about 9 ms at "1 pixel in 2", 1.3 ms at "1 pixel in 4" and 0.25 ms at "1 pixel
+  in 8". At four frames a second that is 3.5 %, 0.5 % and 0.1 % of the GUI thread.
+  Copying in the camera's own orientation first, which the first version of this
+  page suggested, was tried and is no faster. It was taken out again.
+- **The cost of the smaller copy.** Writing one plane into the store takes 1.7 ms
+  at "1 pixel in 2" with the smaller copy and 1.6 ms without, 0.39 ms and 0.33 ms
+  at "1 pixel in 4". So it costs 6 to 15 % of a write, and the write is off the
+  GUI thread.
+- **The page's memory over 30 minutes of the rehearsal, in the real window.** Not
+  quite steady, and not explained yet:
+  - The preview itself stopped growing after six minutes (271 MB in Python, about
+    40 MB of blocks held by the engine, 19 sources). From then to minute 30 the
+    page's process went from 221 to 283 MB, about 2.6 MB a minute, and mesoSPIM's
+    side of the window from 564 to 618 MB, about 2.2 MB a minute.
+  - Python's own code does not grow: two hours of simulated preview with no page
+    open stayed at 326 MB throughout.
+  - The page's own JavaScript memory does not grow: 12.6 MB after garbage
+    collection, minute after minute, in a current Chromium.
+  - Reading a block again does not grow it: with the stage at rest and the same
+    blocks written again at three times the real rate, the window's page process
+    went up and down between 135 and 180 MB for three minutes without a trend.
+    With the stage stepping through depths it went between 140 and 190 MB for
+    four minutes, with no clear trend either; that run is too short to rule out
+    a rise of a few MB a minute.
+  - An idle window's Python side grows too, by about 1 MB a minute, so about half
+    of that figure is not the preview's.
+  - What is left unexplained is the slow rise of the page's process while the
+    stage explores. **A run of two hours is needed** to see whether it levels off.
+    The scripts used are not in the repository; the rehearsal
+    `demo --preview --window --laps 0` and a look at the task manager do the same.
 
-- **The cost of the smaller copy:** about 2.7 ms for one plane of a 5056 x 2960
-  camera at "1 pixel in 2", which is about 40 % of the 6.8 ms the whole write
-  takes. This is off the GUI thread.
-- **Time on the GUI thread per frame for a 5056 x 2960 frame:** thinning to
-  1 pixel in 2 took about 18 ms; to 1 pixel in 4 about 1.8 ms; to 1 pixel in 8
-  about 0.6 ms. At four frames a second, "1 pixel in 2" is about 7 % of the GUI
-  thread. The frame comes turned, which makes the copy slow; copying in the
-  camera's own orientation first should be faster and is worth trying.
-- **The page's memory over 30 minutes:** not measured. It needs the page work.
+Also seen: the demo camera's specimen takes 130 ms a frame for the 5056 x 2960
+demo camera, against 100 ms for the stripes.
+
+## What is still open in Package 3
+
+- **The gate.** One session on a real microscope: the Live frame rate with the
+  viewer open and closed. Not done; the owner arranges it.
+- **The page's memory**, as above.
+- **Nothing was seen by a person.** Every check in this session was made by
+  scripts: what the page says, what the engine holds, how many pixels are lit, and
+  two pictures of a headless browser. How smooth it feels, and whether the outline
+  follows the stage nicely a few times a second, is still to be looked at.
+- **The rehearsal's figures for moving** are odd on this PC and were so before
+  this work: panning four tiles measured a frame every 450 to 480 ms and turning
+  the volume 350 to 450 ms, while panning a hundred tiles measured 33 ms. Worth a
+  look by eye before reading anything into it.
+- **`resync` for a preview** (a page that fell more than 512 events behind reads
+  all blocks again) is written and not tested.
+- **Not on a real stage.** The keep rule waits for a stage reading 0.3 s after the
+  frame. The demo stage and the pretend stage report at once; a real ASI stage is
+  read every 0.25 s. It should work, and has not been tried.
 
 ## Things found that are not part of this work
 
 - **Binning.** mesoSPIM saves the pixel size of the zoom without the binning, and
-  the viewer draws tiles the same way. An acquisition with 2 x 2 binning is
-  therefore saved and drawn at half its true size. The plan (7.1) asks to check
-  this before relying on it. A preview should follow the same rule, so that it
-  coincides with the tiles; it will then be half size with binning too.
-- **mesoSPIM does not start on Linux as it is.** It reads `ctypes.windll`, loads
-  Windows libraries of devices at import, and asks for the free space of a drive
-  letter. For the checks above these were stepped over in the test environment
-  only; nothing in the repository was changed for it.
-- **A plugin tries to install PyTorch at start** (`NeuralDenoiseProcessor`,
-  through `install_and_import`). It failed harmlessly here.
+  the viewer draws tiles the same way. A preview follows the same rule, so that it
+  coincides with the tiles; with 2 x 2 binning both are drawn at half their true
+  size. The docs say so.
+- **A time lapse saved as TIFF** is listed as one entry per time point after it has
+  ended (`lapse_Time000`, `lapse_Time001`). It was so before this work.
+- **Pushing from this PC** hangs unless git's own list of credential helpers is
+  emptied first: `git -c credential.helper= -c "credential.helper=!'<gh.exe>' auth
+  git-credential" push ...`.
 
-## What to do on the microscope PC first
+## What to do next
 
-Demo mode is enough for all of this; no laser has to be on.
-
-1. Pull the branch and run the viewer's tests with the window tests switched on:
-   `set MESOSPIM_VIEWER_QT_TESTS=1` and
-   `python -m pytest mesoSPIM/test/mesospim_viewer -q --timeout=600`.
-2. Run the rehearsal: `python -m mesoSPIM.test.mesospim_viewer.rehearsal`.
-   Compare with the two steps that failed in the container.
-3. Run `python -m mesoSPIM.test.mesospim_viewer.demo_mode_check <a folder>`. It
-   has not been run on Windows yet.
-4. By hand, in demo mode: check 18 in `docs/source/volume_viewer.rst` (the box
-   and the outlines in 3D, and how smoothly the picture turns with them), and the
-   checks for the modes in the same page (press Saved during a run and come back;
-   a snap and Live while idle; a time lapse of two time points).
-5. Then go on with Package 3. Its gate needs the real microscope: compare the
-   Live frame rate with the viewer open and closed.
+1. Look at Preview by eye, in demo mode: `python mesoSPIM/mesoSPIM_Control.py -D`,
+   View > Open Volume Viewer, press Live, move the stage with the arrow buttons.
+   The specimen is centred where the stage reads zero.
+2. Run the rehearsal `python -m mesoSPIM.src.mesospim_viewer.demo --preview
+   --window --laps 0` for two hours and watch the memory of the two processes.
+3. The gate on the real microscope.
+4. Then Package 4: previews on disk. Its list is in the plan. The memory limit of
+   2 GB, `PREVIEW_FULL` in `watch.py` and the note in the docs that a preview is
+   kept in memory are the places that change.
 
 ## A prompt for the next session
 
@@ -218,20 +241,18 @@ Read these three files in the repository root before doing anything:
 PREVIEW_MODE_PLAN.md (the agreed design), PREVIEW_MODE_PROGRESS.md (how far it
 has got and what was found), and AGENTS.md (the rules of the repository).
 
-Packages 0, 1 and 2 are done. Package 3 is begun: its store, its keep rule and
-a made-up specimen are written and tested, and nothing of it reaches the
-operator yet. The progress page lists what is still to do, in order.
+Packages 0 to 3 are written, tested and pushed. Package 3 has two things open
+before it can be merged: the gate on a real microscope (the Live frame rate
+with the viewer open and closed), and the page's memory, which rose slowly
+over 30 minutes and is not explained. The progress page says what was measured.
 
-This session runs on the microscope PC (Windows). First do the section "What
-to do on the microscope PC first" of the progress page, and tell me what you
-see before changing any code: the tests, the rehearsal, demo_mode_check.py,
-and the checks by hand. Guide me through the checks by hand one at a time and
-wait for my answer after each.
+First tell me what you see when you run the viewer's tests and the rehearsal.
+Then help me with the open points of Package 3, in the order the progress page
+gives under "What to do next". Guide me through anything I have to look at by
+eye, one step at a time, and wait for my answer after each.
 
-Then go on with Package 3, in the order the progress page gives. Finish it
-with its tests passing before starting Package 4. Before you build on a
-decision listed under "Decisions taken in Package 3 so far", ask me whether I
-agree with it.
+Start Package 4 only when I say so. Before you build on a choice listed under
+"The decisions of Package 3", ask me whether I agree with it.
 
 Do not reopen the decisions in section 13 of the plan. If something in the
 plan turns out to be wrong or impossible in the code, stop and tell me

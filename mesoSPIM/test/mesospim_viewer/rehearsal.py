@@ -129,6 +129,39 @@ COUNT = """(() => {
 })()"""
 
 
+# Counts what happens to the blocks of a preview that the page holds, from now on. A block
+# that is read again is taken out and put back by the engine: in one go when the old copy
+# is kept until the new one is there (`replaced`), or gone for a moment and then back, with
+# the plane black in between (`blank`). A block that goes and does not come back was let
+# go because the view has left it (`let_go`), which nobody sees.
+WATCH_BLOCKS = """(() => {
+  window.__blocks = window.__blocks || { replaced: 0, blank: 0, let_go: 0 };
+  for (const source of window.viewer.chunkManager.memoize.map.values()) {
+    const url = source && source.parameters && source.parameters.url;
+    if (typeof url !== 'string' || !url.includes('/running/preview-') || source.__watched) continue;
+    source.__watched = true;
+    const gone = new Map();
+    const take = source.deleteChunk.bind(source), put = source.addChunk.bind(source);
+    source.deleteChunk = (key) => {
+      take(key);
+      Promise.resolve().then(() => {
+        if (source.chunks.has(key)) { window.__blocks.replaced += 1; return; }
+        window.__blocks.let_go += 1;
+        gone.set(key, performance.now());
+      });
+    };
+    source.addChunk = (key, chunk) => {
+      const since = gone.get(key);
+      if (since !== undefined) {
+        gone.delete(key);
+        if (performance.now() - since < 2000) { window.__blocks.blank += 1; window.__blocks.let_go -= 1; }
+      }
+      put(key, chunk);
+    };
+  }
+  return true;
+})()"""
+
 class Rehearsal:
     def __init__(self, folder: Path, tiles: int) -> None:
         from mesoSPIM.src.mesospim_viewer.viewer import _qt
@@ -498,6 +531,50 @@ class Rehearsal:
             told.append(f"{kind} opened, two tiles in two channels" if good else f"{kind} NOT shown: {seen.get('errors') or seen.get('sources')}")
         return ok, "; ".join(told)
 
+    def a_preview(self):
+        """Live, with a pretend stage driven through a made-up specimen: the window goes
+        to Preview, the camera's frame is drawn where the stage is, planes are kept as
+        the stage steps through the depth, and a block that is written again never
+        leaves the picture blank in between."""
+        from mesoSPIM.src.mesospim_viewer import demo
+        from mesoSPIM.src.mesospim_viewer.preview import Previews, Settings
+
+        window = self.window
+        previews = Previews(Settings(plane_um=demo.PREVIEW_DEPTHS[2]))
+        window.use_previews(previews)
+        done = threading.Event()
+        feed = demo._PreviewFeed(previews, window)
+        previews.live_began()
+        driver = threading.Thread(target=lambda: demo.explore(feed, laps=None, stop=done.is_set), daemon=True)
+        driver.start()
+        try:
+            mode = self.until(lambda: window.library.mode, lambda found: found == "preview", 20)
+            lit = self.until(self.lit, lambda n: n > 100, 40)
+            began = time.monotonic()
+            while time.monotonic() - began < 25:  # the first place, most of the way through its depths
+                self.js(WATCH_BLOCKS)  # again and again: a store that grows is another source
+                self.spin(1.0)
+            blocks = json.loads(self.js("JSON.stringify(window.__blocks || {})") or "{}")
+            badge = self.js("(() => { const s = document.getElementById('status'); return s && !s.hidden ? s.textContent : ''; })()") or ""
+            still = self.lit()
+        finally:
+            done.set()
+            driver.join(5)
+            feed.end()
+        self.preview = {"kept": previews.kept, "passed_over": previews.passed_over, "blocks": blocks}
+        stayed = self.until(lambda: window.library.mode, lambda found: found == "preview", 5) == "preview"
+        # Back to what is on disk, for the checks that follow.
+        window.library.choose("saved")
+        ok = (
+            mode == "preview" and lit > 100 and still > 100 and badge.startswith("Preview") and stayed
+            and previews.kept >= 15 and blocks.get("replaced", 0) > 0 and blocks.get("blank", 1) == 0
+        )
+        return ok, (
+            f"the window {'went' if mode == 'preview' else 'did NOT go'} to Preview and {'stayed' if stayed else 'did NOT stay'} "
+            f"there when Live stopped; {previews.kept} planes kept in 25 s, {previews.passed_over} frames passed over; "
+            f"{blocks.get('replaced', 0)} blocks were read again while on screen, {blocks.get('blank', '?')} of them left the picture blank"
+        )
+
     def resizing_and_closing(self):
         # The limits as they are now: the one for the graphics card is chosen only once the
         # page has said which card it draws on, after the first check read them.
@@ -531,6 +608,7 @@ class Rehearsal:
             ("The map takes the view to a tile", self.the_map),
             (f"A large acquisition of {self.many} tiles and its overview", self.a_large_acquisition),
             ("Runs saved as TIFF and HDF5 open from their files", self.runs_saved_as_files),
+            ("A preview is painted while a pretend stage is driven in Live", self.a_preview),
             ("Resizing, and closing the window", self.resizing_and_closing),
         ):
             self.check(name, work)

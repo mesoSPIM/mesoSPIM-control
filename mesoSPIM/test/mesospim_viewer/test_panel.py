@@ -300,6 +300,7 @@ def test_the_list_of_acquisitions_shows_what_python_offers(pages, viewers, stack
     # The acquisitions, then the volume view's controls (hidden in 2D), then the channels of one.
     # Opening a dataset is a small button in the panel's head, and no card of its own.
     assert page.evaluate("() => [...document.querySelectorAll('.panel-body > .card')].map(c => c.className)") == [
+        "card preview",  # there, and hidden: it shows in Preview only, in the acquisitions' place
         "card acquisitions",
         "card volume",
         "card channels",
