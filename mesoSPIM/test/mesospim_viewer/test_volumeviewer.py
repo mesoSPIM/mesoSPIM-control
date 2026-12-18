@@ -335,6 +335,9 @@ def a_feed(window=None, time_point=None, **core) -> SimpleNamespace:
         between=False,
         aside=None,
         aside_ending=False,
+        # No preview is made in these tests: the feed then leaves Live alone.
+        previews=None,
+        preview_told=None,
     )
     feed.window = lambda: Feed.window(feed)
     return feed

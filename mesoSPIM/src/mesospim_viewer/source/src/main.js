@@ -49,12 +49,13 @@ import {
   pauseFollowing,
   rememberView,
   restoreView,
+  setFitBox,
   setNewest,
   toFirstTimePoint,
   watchOperator,
 } from "./camera.js";
 import { autoStep, isAuto, operatorMoved, setAuto, watchContrast } from "./contrast.js";
-import { landed, landedAnywhere } from "./engine/landed.js";
+import { changed, changedIn, landed, landedAnywhere } from "./engine/landed.js";
 import { applyLayers, timePoints, watchRetiring } from "./layers.js";
 import { overviewRules, watchOverviews } from "./overview.js";
 import { orientationAids } from "./aids.js";
@@ -335,6 +336,7 @@ function applyScene(viewer, answer, seen, aids) {
     if (noted !== null) seen.keep = { ...noted, had: new Set(seen.shown), until: performance.now() + KEEP_VIEW_MS };
   }
   if (mode !== null) seen.mode = mode;
+  fitToExplored(viewer, seen);
   // A run that goes on while another mode is on screen comes back as it was left:
   // followed, or where the operator had put the view.
   if (answer.ui?.modes?.microscope === "acquiring" && mode !== "acquiring") pauseFollowing();
@@ -401,11 +403,28 @@ function applyScene(viewer, answer, seen, aids) {
   });
 }
 
+/**
+ * In Preview, Fit frames what has been explored, which is the box Python draws around
+ * the whole: the store of a preview says it is larger than what was written into it.
+ * A view that still frames everything is fitted again when that box grows. In the
+ * other modes Fit frames everything shown, as the engine measures it.
+ */
+function fitToExplored(viewer, seen) {
+  const box = seen.mode === "preview" ? seen.box : null;
+  const text = JSON.stringify(box);
+  if (text === seen.fitted) return;
+  seen.fitted = text;
+  setFitBox(box);
+  if (box !== null && framing.value && framing.busy === 0) fitEverything(viewer);
+}
+
 async function follow(viewer, first, aids) {
   const held = { version: -1, sequence: -1, follow: -1, stage: 0 };
   const seen = {
     cameraVersion: first?.cameraVersion ?? 0, shown: new Set(), turn: 0, layout: null, fit: false, fresh: false,
     mode: null, // the mode the window was last said to be in
+    box: null, // the box Python last drew around the whole, in micrometres
+    fitted: "", // ...and the one Fit last framed in Preview, as text, to tell a change
     keep: null, // the view to go back to once the picture of a new mode is up
   };
   let answer = first;
@@ -414,9 +433,14 @@ async function follow(viewer, first, aids) {
       if (answer.state && answer.version !== held.version) applyScene(viewer, answer, seen, aids);
       held.version = answer.version;
       // A page that fell behind the log of events reads again whatever it found missing.
-      if (answer.resync) landedAnywhere(viewer);
+      // Of a preview, whose blocks are written again and again, it reads every block again.
+      if (answer.resync) {
+        landedAnywhere(viewer);
+        changedIn(viewer, "running/preview-");
+      }
       for (const event of answer.events ?? []) {
         if (event.type === "landed") landed(viewer, event.store, event.files);
+        else if (event.type === "changed") changed(viewer, event.store, event.files);
       }
       held.sequence = answer.sequence ?? held.sequence;
       const count = answer.follow?.count ?? 0;
@@ -433,6 +457,8 @@ async function follow(viewer, first, aids) {
         held.stage = answer.stage.count;
         viewer.panel?.setStage?.(answer.stage);
         aids.set(answer.stage.aids ?? null);
+        seen.box = answer.stage.aids?.box ?? null;
+        fitToExplored(viewer, seen);
       }
     }
     try {

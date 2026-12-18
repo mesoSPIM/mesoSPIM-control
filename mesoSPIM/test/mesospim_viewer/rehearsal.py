@@ -257,7 +257,8 @@ class Rehearsal:
             acquisition = self.data / f"written_{name}.ome.zarr"
             acquisition.mkdir()
             (acquisition / "zarr.json").write_text('{"zarr_format": 3, "node_type": "group", "attributes": {}}')
-            _a_tile_from_the_writer(acquisition / TILE.format(0), shards=shards)
+            # The writer saves one store per tile and channel, straight into the acquisition's folder.
+            _a_tile_from_the_writer(acquisition, shards=shards)
             self.until(self.state, lambda s, n=f"written_{name}": n in s.get("listed", []), 60)
             self.show_only(f"written_{name}")
             lit = self.until(self.lit, lambda n: n > 100, 60)

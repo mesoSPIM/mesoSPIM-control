@@ -84,7 +84,8 @@ def test_the_field_of_view_is_where_a_stack_started_here_would_lie():
         rows = AcquisitionList([a_row("b.ome.zarr", x=1500.0, y=-200.0)])
         (_, (x0, x1, y0, y1, z0, _)), = table_plan(core, rows, FRAME)[0]
         fov = field_of_view(cfg, a_state(x=1500.0, y=-200.0, z=z0), FRAME)
-        assert fov == {"x": [x0, x1], "y": [y0, y1], "z": z0}, f"flipped {flipped}"
+        # ...and the stage position as the operator reads it, which a flipped axis does not change.
+        assert fov == {"x": [x0, x1], "y": [y0, y1], "z": z0, "position": [1500.0, -200.0, z0]}, f"flipped {flipped}"
     assert field_of_view(a_cfg(), a_state(z=-320.5), FRAME)["z"] == -320.5
     no_depth = a_state()
     del no_depth["position"]["z_pos"]

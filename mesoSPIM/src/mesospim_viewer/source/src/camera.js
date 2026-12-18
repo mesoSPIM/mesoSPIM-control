@@ -141,6 +141,24 @@ export function fitEverything(viewer) {
   return done;
 }
 
+// What Fit frames in place of everything the engine holds, in micrometres by axis name
+// (`{ x: [low, high], y: [...], z: [...] }`), or null. In Preview it is the box around
+// what has been explored: the store of a preview says it is larger than what was
+// written into it, so that it need not grow with every frame, and the engine's own
+// bounds would leave the picture small in the middle of the view.
+let fitBox = null;
+
+/** Say what Fit frames from now on (see `fitBox`), or with null: everything shown. */
+export function setFitBox(um) {
+  fitBox = um ?? null;
+}
+
+/** Whether the view follows the camera across the picture as well as in depth, as it
+ * does in Preview. The view is then centred by following, and Fit only sets the zoom. */
+function followsAcross() {
+  return following.value && newest !== null && typeof newest.named.x === "number";
+}
+
 function fitCamera(viewer) {
   const { position, pose, zoomFactor } = viewer.navigationState;
   const space = globalSpace(viewer);
@@ -148,17 +166,31 @@ function fitCamera(viewer) {
   const render = pose.displayDimensionRenderInfo.value;
   const drawn = Array.from(render?.displayDimensionIndices ?? []).filter((axis) => axis >= 0);
   const { lowerBounds, upperBounds } = space.bounds;
-  const extent = (axis) => {
+  // From low to high along one axis, in voxels of the picture's space.
+  const span = (axis) => {
+    const given = fitBox?.[space.names[axis]];
+    if (Array.isArray(given) && given[1] > given[0]) {
+      const factor = (space.units[axis] === "m" ? 1e-6 : 1) / space.scales[axis];
+      return [given[0] * factor, given[1] * factor];
+    }
     const low = lowerBounds[axis];
     const high = upperBounds[axis];
-    return Number.isFinite(low) && Number.isFinite(high) ? high - low : null;
+    return Number.isFinite(low) && Number.isFinite(high) ? [low, high] : null;
+  };
+  const extent = (axis) => {
+    const found = span(axis);
+    return found === null ? null : found[1] - found[0];
   };
   if (drawn.slice(0, 2).some((axis) => extent(axis) === null)) return false;
-  const middle = Float32Array.from(position.value);
-  for (const axis of drawn.slice(0, 2)) {
-    middle[axis] = (lowerBounds[axis] + upperBounds[axis]) / 2;
+  const centred = !followsAcross();
+  if (centred) {
+    const middle = Float32Array.from(position.value);
+    for (const axis of drawn.slice(0, 2)) {
+      const [low, high] = span(axis);
+      middle[axis] = (low + high) / 2;
+    }
+    position.value = middle;
   }
-  position.value = middle;
 
   let flat = null;
   let volume = null;
@@ -178,7 +210,7 @@ function fitCamera(viewer) {
   if (fit > 0) {
     zoomFactor.value = fit * FIT_MARGIN;
     const upright = drawn[1];
-    if (upright !== undefined && flat) {
+    if (upright !== undefined && flat && centred) {
       // Moved up by half the difference, so the picture sits in the clear part.
       const shifted = Float32Array.from(position.value);
       const pixelsToVoxels = zoomFactor.value / render.canonicalVoxelFactors[1];
@@ -196,8 +228,9 @@ function fitCamera(viewer) {
   if (boxFit > 0) viewer.perspectiveNavigationState.zoomFactor.value = boxFit * VOLUME_MARGIN;
   // The volume turns about the point it is centred on: the middle of the stack.
   const depth = drawn[2];
-  if (layoutOf(viewer) === "3d" && depth !== undefined && extent(depth) !== null) {
-    moveQuietly(viewer, depth, (lowerBounds[depth] + upperBounds[depth]) / 2);
+  if (layoutOf(viewer) === "3d" && depth !== undefined && extent(depth) !== null && centred) {
+    const [low, high] = span(depth);
+    moveQuietly(viewer, depth, (low + high) / 2);
   }
   return fit > 0 || boxFit > 0;
 }
@@ -447,7 +480,11 @@ export function volumeDrawing(viewer, pixelsPerVoxel) {
 
 function placedNow(viewer) {
   const { position } = viewer.navigationState;
-  return ["z", "t"].map((name) => {
+  // Depth and time always. Across the picture only while the camera is followed there
+  // too (Preview): panning then means the operator has taken the view.
+  const across = newest !== null && typeof newest.named.x === "number";
+  return ["z", "t", "x", "y"].map((name, slot) => {
+    if (slot > 1 && !across) return null;
     const at = axisIndex(viewer, name);
     return at === -1 ? null : position.value[at];
   });
@@ -487,8 +524,10 @@ let ticking = null;
  * newest plane announced by the time it is free.
  */
 export function setNewest(viewer, where) {
+  // In depth and time, and in Preview across the picture too: there the camera itself
+  // is followed, wherever the stage takes it.
   const named = {};
-  for (const name of ["z", "t"]) if (typeof where?.[name] === "number") named[name] = where[name];
+  for (const name of ["z", "t", "x", "y"]) if (typeof where?.[name] === "number") named[name] = where[name];
   newest = Object.keys(named).length ? { named, awaiting: where?.await ?? null } : null;
   acquiring.set(newest !== null);
   if (newest !== null && following.value) goToNewest(viewer);
@@ -496,12 +535,20 @@ export function setNewest(viewer, where) {
 
 function stepTo(viewer, target) {
   // The volume view shows every plane already: there only the time point is followed.
-  const named = layoutOf(viewer) === "3d" ? { t: target.named.t } : target.named;
+  // A camera followed across the picture is followed in the volume view as well: the
+  // volume then turns about the place the camera is at.
+  const across = typeof target.named.x === "number";
+  const named = layoutOf(viewer) === "3d" && !across ? { t: target.named.t } : target.named;
   following.moving = true;
+  // Moving across is not the operator panning: the view goes on framing, if it did.
+  const wasFitting = framing.fitting;
+  framing.fitting = true;
   try {
     if (moveTo(viewer, named)) following.placed = placedNow(viewer);
+    if (across && framing.fitted) framing.fitted = framed(viewer);
   } finally {
     following.moving = false;
+    framing.fitting = wasFitting;
   }
 }
 

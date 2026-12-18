@@ -369,6 +369,29 @@ class Changes:
         return bool(self.files or self.grown or self.lasers or self.began or self.full)
 
 
+def thinned(frame, every: int):
+    """A camera frame with one pixel in ``every`` kept along both sides, as a copy of
+    its own: ``frame[::every, ::every]``.
+
+    mesoSPIM hands the frame over turned by a quarter, as the camera window shows it,
+    without having moved its pixels. Picking pixels out of the turned frame goes
+    against the order they lie in memory, which is slow for a large camera. So the pixels are picked in the camera's own orientation, and the small
+    result is turned. This runs in mesoSPIM's own window, a few times a second.
+    """
+    import numpy as np
+
+    frame = np.asarray(frame)
+    every = max(1, int(every))
+    if frame.ndim != 2:
+        return np.ascontiguousarray(frame[::every, ::every])
+    # As the camera delivered it: frame = raw.T[::-1], so raw = frame[::-1].T.
+    raw = frame[::-1].T
+    if not raw.flags.c_contiguous:
+        return np.ascontiguousarray(frame[::every, ::every])  # not turned: picked as it lies
+    small = raw[::every, (frame.shape[0] - 1) % every :: every]
+    return np.ascontiguousarray(small.T[::-1])
+
+
 def fit_to_grid(frame, pixel_um: float, grid_um: tuple[float, float]):
     """A frame with the pixel size ``pixel_um`` as it lies on a grid of another size.
 
@@ -586,25 +609,28 @@ class Previews:
 
     # -- the stage -----------------------------------------------------------------
 
+    # These three are called from mesoSPIM's own window with every frame of the camera
+    # and every reading of the stage. They take no lock, so that they never wait for a
+    # frame that is being put into the store in another thread: each reads or adds one
+    # value, which Python does in one step.
+
     def position(self, at: float, place: tuple[float, float, float]) -> None:
         """A reading of the stage position: when it was read, and the place as
         (z, y, x) in micrometres, in the coordinates the tiles use."""
-        with self._lock:
-            self._readings.append((float(at), tuple(float(value) for value in place)))
+        self._readings.append((float(at), tuple(float(value) for value in place)))
 
     def thinning(self, pixel_um: float) -> int:
         """Every how many pixels of a camera frame are needed, for a frame with this
         pixel size: as many as fall on one voxel of the preview's grid, and never
         fewer pixels than the grid has voxels."""
-        with self._lock:
-            if self.current is None or self._fresh:
-                return self.settings.detail
-            return max(1, int(self.current.voxel_um[1] / float(pixel_um) + 1e-6))
+        current = self.current
+        if current is None or self._fresh:
+            return self.settings.detail
+        return max(1, int(current.voxel_um[1] / float(pixel_um) + 1e-6))
 
     def wants_frame(self, at: float) -> bool:
         """Whether a frame taken now would be looked at: a few a second are."""
-        with self._lock:
-            return self.live and at - self._frame_at >= 0.9 / FRAMES_PER_S
+        return self.live and at - self._frame_at >= 0.9 / FRAMES_PER_S
 
     # -- a frame -------------------------------------------------------------------
 
@@ -633,7 +659,7 @@ class Previews:
         with self._lock:
             if not self.live:
                 return changes
-            self._frame_at = at
+            self._frame_at = max(self._frame_at, at)
             self._readings.append((at, place))
             zeros = tuple(float(value) for value in zeros)
             if self._zoom is not None and zoom != self._zoom:

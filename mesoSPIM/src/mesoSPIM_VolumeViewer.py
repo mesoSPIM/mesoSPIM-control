@@ -126,6 +126,19 @@ def viewer_settings(cfg) -> dict:
     return settings
 
 
+def preview_enabled(cfg) -> bool:
+    """Whether the Volume Viewer builds a preview while mesoSPIM's Live is on.
+
+    It does, unless the ``volume_viewer`` section of the configuration says
+    ``'preview': False``. Then the Preview mode is shown as unavailable on the viewer's
+    switch, and Live is ignored by the viewer.
+    """
+    section = getattr(cfg, 'volume_viewer', None)
+    if not isinstance(section, dict):
+        return True
+    return section.get('preview', True) is not False
+
+
 def webengine_available() -> bool:
     """Whether PyQtWebEngine, which the Volume Viewer is drawn with, is installed."""
     try:
@@ -169,6 +182,14 @@ def open_window(main_window, unfold_table: bool = False):
         except Exception:
             # Without the feed the window still follows the acquisition from disk.
             logger.exception('The Volume Viewer could not be connected to the camera')
+    # The preview is made by the feed, which outlives the window: a new window is given
+    # it, and with it the Preview mode on its switch.
+    previews = getattr(getattr(main_window, 'volume_viewer_feed', None), 'previews', None)
+    if previews is not None:
+        try:
+            window.use_previews(previews)
+        except Exception:
+            logger.exception('The Volume Viewer could not be given the preview')
     _keep_table_map(main_window, unfold_table)
     return window
 
@@ -433,7 +454,61 @@ def field_of_view(cfg, state, frame_shape) -> dict | None:
     }
     if 'z_pos' in position:
         fov['z'] = round(z, 6)
+    # The position as the operator reads it in mesoSPIM's own window, for the viewer to
+    # say in words.
+    try:
+        fov['position'] = [round(float(position[axis]), 1) for axis in ('x_pos', 'y_pos', 'z_pos')]
+    except (KeyError, TypeError, ValueError):
+        pass
     return fov
+
+
+# The stage axes a frame is placed by. Zeroing one of them begins a new preview.
+_PLACED_BY = ('x_pos', 'y_pos', 'z_pos')
+
+
+def camera_place(cfg, state) -> dict | None:
+    """What a preview needs to know about the frame the camera delivers now, from
+    mesoSPIM's state. None when the stage position or the zoom is unknown.
+
+    * ``place``: where the frame's first pixel lies, as (z, y, x) in micrometres. It is
+      the place a stack started here would be saved at (``stack_origin_um``), so a
+      preview and an acquisition of the same place coincide.
+    * ``pixel_um``: the size of a pixel at the zoom that is set. As for the tiles, the
+      camera's binning is not part of it.
+    * ``laser``: the laser that is on, named as the channels of an acquisition are
+      ('488' for '488 nm').
+    * ``zoom`` and ``rotation``: the zoom's name and the sample's angle in degrees.
+    * ``zeros``: for x, y and z, the position the operator sees minus the one the stage
+      reports. It changes when an axis is zeroed or un-zeroed.
+    """
+    try:
+        position = state['position']
+        zoom = str(state['zoom'])
+        pixel = float(cfg.pixelsize[zoom])
+        place = stack_origin_um(
+            {'x_pos': position['x_pos'], 'y_pos': position['y_pos'], 'z_start': position['z_pos']}, cfg
+        )
+        laser = str(state['laser'])
+    except Exception:
+        return None
+    try:
+        absolute = state['position_absolute']
+        zeros = tuple(float(position[axis]) - float(absolute[axis]) for axis in _PLACED_BY)
+    except Exception:
+        zeros = ()
+    try:
+        rotation = float(position['theta_pos'])
+    except Exception:
+        rotation = 0.0
+    return {
+        'place': place,
+        'pixel_um': pixel,
+        'laser': laser[:-3] if laser.endswith(' nm') else laser,
+        'zoom': zoom,
+        'rotation': rotation,
+        'zeros': zeros,
+    }
 
 
 # How often the map of the acquisition table and the camera's place on it are brought up
@@ -442,6 +517,8 @@ def field_of_view(cfg, state, frame_shape) -> dict | None:
 # must not share mesoSPIM's window with more than it needs).
 MAP_IDLE_MS = 500
 MAP_RUN_MS = 5000
+# How many frames of Live are handed to the preview in a second, at most.
+PREVIEW_FRAMES_PER_S = 4.0
 _RUNNING = ('run_acquisition_list', 'run_selected_acquisition')
 
 
@@ -550,6 +627,25 @@ class Feed(QtCore.QObject):
         self.core.sig_prepare_live.connect(self.on_prepare_live, type=QtCore.Qt.QueuedConnection)
         self.core.sig_end_live.connect(self.on_end_live, type=QtCore.Qt.QueuedConnection)
         self.core.sig_time_lapse_cancelled.connect(self.on_time_lapse_cancelled, type=QtCore.Qt.QueuedConnection)
+        # The preview: what the camera sees while Live is on, put where the stage is.
+        # ``previews`` decides which frames are kept and holds what was kept. It lives
+        # here and not in the window, so that a window opened in the middle of Live, or
+        # closed and opened again, joins the preview that is being made. None when the
+        # configuration switches the preview off. ``preview_told`` is the window that
+        # was told that a preview is being made.
+        self.previews = None
+        self.preview_told = None
+        self._preview_frame_at = -1e9
+        if preview_enabled(getattr(main_window, 'cfg', None)):
+            try:
+                from mesoSPIM.src.mesospim_viewer.preview import Previews
+                self.previews = Previews()
+                self.core.sig_position.connect(self.on_position, type=QtCore.Qt.QueuedConnection)
+                self.core.sig_zoom_in_progress.connect(self.on_zoom_in_progress, type=QtCore.Qt.QueuedConnection)
+            except Exception:
+                # Without it the viewer shows runs and saved data as before.
+                logger.exception('The Volume Viewer could not set up its preview')
+                self.previews = None
 
     @property
     def activity(self):
@@ -580,14 +676,109 @@ class Feed(QtCore.QObject):
             state = ''
         self.aside = state if state in ('live', 'lightsheet_alignment_mode', 'visual_mode') else 'snap'
         self.aside_ending = False
+        if self.aside == 'live' and self.previews is not None:
+            # The operator pressed Live: a new, empty preview begins. A snap and the
+            # alignment modes begin none.
+            try:
+                self.previews.live_began()
+                self.preview_told = None
+                self._tell_preview(self.window())
+            except Exception:
+                logger.exception('The Volume Viewer could not begin a preview')
 
     def on_end_live(self) -> None:
         # The Core says "finished" right after this: that one is not the end of a run.
         self.aside_ending = True
+        previews = self.previews
+        if previews is not None and previews.live:
+            # Live has stopped. The preview stays on screen as it is.
+            try:
+                previews.live_ended()
+                window = self.window()
+                if window is not None:
+                    window.end_preview()
+            except Exception:
+                logger.exception('The Volume Viewer could not end a preview')
+
+    def _tell_preview(self, window) -> None:
+        """Tell a window, once, that a preview is being made."""
+        if window is not None and self.preview_told is not window:
+            self.preview_told = window
+            window.begin_preview(self.previews)
+
+    def on_position(self, *args) -> None:
+        """The stage was read. While Live is on, the preview notes where it is and when:
+        a frame is kept only if the stage stood still when it was taken."""
+        previews = self.previews
+        if previews is None or not previews.live or self.window() is None:
+            return
+        try:
+            about = camera_place(self.core.cfg, self.core.state)
+            if about is not None:
+                previews.position(time.monotonic(), about['place'])
+        except Exception:
+            logger.debug('The Volume Viewer could not note the stage position', exc_info=True)
+
+    def on_zoom_in_progress(self, changing: bool) -> None:
+        """mesoSPIM changes the zoom, or has finished. It moves the focus away and back
+        meanwhile, so the frames of that time are no picture of the place."""
+        previews = self.previews
+        if previews is None or not previews.live:
+            return
+        try:
+            previews.zoom_changing(bool(changing), time.monotonic())
+        except Exception:
+            logger.debug('The Volume Viewer could not note the change of zoom', exc_info=True)
+
+    def on_live_frame(self) -> None:
+        """A frame of Live: the stage position that goes with it is noted, and a few
+        times a second a thinned-out copy of the frame is handed to the window, which
+        puts it into the preview in a thread of its own.
+
+        Returns at once with no window open, with the preview switched off, and for a
+        frame that is not of Live (a snap, the alignment modes).
+        """
+        previews = self.previews
+        if previews is None:
+            return
+        window = self.window()
+        if window is None:
+            return
+        try:
+            state = self.core.state
+            if str(state['state']) != 'live':
+                return
+            if not previews.live:
+                # Live was on already when the window was first opened: the preview
+                # begins here, with this frame.
+                previews.live_began()
+                self.preview_told = None
+            self._tell_preview(window)
+            about = camera_place(self.core.cfg, state)
+            if about is None:
+                return
+            now = time.monotonic()
+            previews.position(now, about['place'])
+            frames = self.core.frame_queue_display
+            if not frames or now - self._preview_frame_at < 0.9 / PREVIEW_FRAMES_PER_S or not previews.wants_frame(now):
+                return
+            self._preview_frame_at = now
+            from mesoSPIM.src.mesospim_viewer.preview import thinned
+            frame = frames[0]
+            every = previews.thinning(about['pixel_um'])
+            about['pixel_um'] *= every
+            window.preview_frame(now, thinned(frame, every), about)
+            # Where the camera looks, for its outline in the picture: with every frame
+            # handed over, so that the outline follows the stage.
+            window.stage(field_of_view(self.core.cfg, state, frame.shape))
+        except Exception:
+            # The viewer must never take Live down with it.
+            logger.exception('The Volume Viewer could not take in a frame of Live')
 
     def on_frame(self) -> None:
         if self.pending is None and not self.running:
-            return  # live mode or a snap: not a stack
+            self.on_live_frame()  # Live or a snap: not a stack
+            return
         window = self.window()
         frames = self.core.frame_queue_display
         if window is None or not frames:

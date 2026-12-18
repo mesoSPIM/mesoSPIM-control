@@ -218,7 +218,19 @@ p.positions.hint { padding: 8px 10px; }
 .row.labelled > input[type="range"] { flex: 1; min-width: 0; margin-top: 0; margin-bottom: 0; margin-right: 0; }
 .row.labelled > .reading { flex: 0 0 62px; text-align: right; font-size: 12px; color: var(--text-primary); font-variant-numeric: tabular-nums; }
 .row.labelled.disabled { opacity: 0.4; pointer-events: none; }
-.card.volume h2 { margin-bottom: 2px; }
+/* -- the Preview box: what is kept of the camera's frames while Live is on. It stands
+   where the acquisitions stand in the other modes, and has the green of the mode. */
+.card.preview { border-color: rgba(63, 185, 80, 0.55); }
+.card.preview h2 { color: #7ee787; margin-bottom: 2px; }
+.card.preview h3 { margin: 12px 0 0 0; font-size: 11px; font-weight: 600; color: var(--text-muted); }
+.card.preview .row.labelled > .label { flex: 0 0 96px; }
+.card.preview .row.labelled > .reading { flex: 0 0 74px; }
+/* The channel the camera is on, among the channels of a preview. */
+.channel .now {
+  flex: 0 0 auto; margin-right: 8px; padding: 1px 7px; border-radius: 9px;
+  border: 1px solid rgba(63, 185, 80, 0.55); color: #7ee787; font-size: 11px; font-weight: 600;
+}
+.channel .now[hidden] { display: none; }.card.volume h2 { margin-bottom: 2px; }
 .mesospim-panel input[type="checkbox"] { width: 15px; height: 15px; margin-top: 0; margin-bottom: 0; }
 
 /* -- the channels: one block per channel, gathered by acquisition when several are shown */
@@ -320,6 +332,7 @@ p.positions.hint { padding: 8px 10px; }
 .tools > .status .where { margin-left: 8px; font-weight: 400; color: var(--text-primary); }
 .tools > .status .where[hidden] { display: none; }
 .tools > .status.acquiring { border-color: #2a4f80; background: rgba(31, 58, 95, 0.85); color: #9cc7ff; }
+.tools > .status.preview { border-color: rgba(63, 185, 80, 0.55); background: rgba(22, 60, 32, 0.85); color: #7ee787; }
 @keyframes mesospim-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 
 /* Top right: how to move around, and the button that brings the panel back. */

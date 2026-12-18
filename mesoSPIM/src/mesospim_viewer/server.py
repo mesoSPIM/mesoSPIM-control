@@ -476,6 +476,9 @@ class Handler(BaseHTTPRequestHandler):
         elif route == "/api/mode":
             self.server.mode_reported(payload)
             self._send_json({"ok": True})
+        elif route == "/api/preview":
+            self.server.preview_reported(payload)
+            self._send_json({"ok": True})
         elif route == "/api/card":
             # The page names the graphics card it draws on, and is told how much of
             # that card's memory it may fill.
@@ -703,6 +706,7 @@ class ViewServer(ThreadingHTTPServer):
         self.show_listeners: list[Callable[[str, bool, bool], None]] = []
         self.open_listeners: list[Callable[[], None]] = []
         self.mode_listeners: list[Callable[[str], None]] = []
+        self.preview_listeners: list[Callable[[dict], None]] = []
         # Asked by the page with the name of the graphics card it draws on; answers
         # how much of that card's memory the page may fill (see memory.py).
         self.card_asked: Callable[[str], dict] | None = None
@@ -766,6 +770,21 @@ class ViewServer(ThreadingHTTPServer):
             return
         for listener in list(self.mode_listeners):
             listener(payload["mode"])
+
+    def preview_reported(self, payload: object) -> None:
+        """The operator changed a setting in the panel's Preview box. Only the three
+        settings there are, each as a number, are passed on."""
+        if not isinstance(payload, dict):
+            return
+        settings = {
+            name: payload[name]
+            for name in ("keep_s", "plane_um", "detail")
+            if isinstance(payload.get(name), (int, float)) and not isinstance(payload.get(name), bool)
+        }
+        if not settings:
+            return
+        for listener in list(self.preview_listeners):
+            listener(settings)
 
     def remove_reported(self, payload: object) -> None:
         if not isinstance(payload, dict) or not isinstance(payload.get("name"), str):

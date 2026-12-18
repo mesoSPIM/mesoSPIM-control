@@ -180,6 +180,78 @@ function modeSwitch(post) {
   return row;
 }
 
+// -- the Preview box: what is kept of the camera's frames while Live is on ----------------------
+//
+// In Preview it stands where the acquisitions stand in the other modes. Three settings,
+// which Python holds (`ui.preview`) and is told of when the operator changes one. "Keep
+// a frame every" applies at once. The other two decide the grid of a preview, which
+// cannot change once it exists, so they are under "Next preview".
+
+// The name Python gives the layer a preview's image data is shown in (watch.py).
+const PREVIEW = "Preview";
+const KEEP_S = [0.25, 0.5, 1, 2, 5, 10];
+const PLANE_UM = [1, 2, 5, 10, 20, 50, 100, 200, 500];
+const DETAILS = [2, 4, 8];
+
+const nearest = (values, wanted) =>
+  values.reduce((best, value, at) => (Math.abs(value - wanted) < Math.abs(values[best] - wanted) ? at : best), 0);
+
+function previewCard(post) {
+  const card = element("section", "card preview");
+  card.appendChild(element("h2", null, "Preview"));
+  const stepped = (values, name, words, title) => {
+    const input = document.createElement("input");
+    input.type = "range";
+    input.min = "0";
+    input.max = String(values.length - 1);
+    input.step = "1";
+    input.className = name;
+    input.title = title;
+    const reading = element("span", "reading", "");
+    const reflect = () => {
+      reading.textContent = words(values[Number(input.value)]);
+    };
+    input.addEventListener("input", reflect);
+    // Told to Python when the slider is let go, not for every step on the way.
+    input.addEventListener("change", () => post("/api/preview", { [name]: values[Number(input.value)] }));
+    return { input, reading, set: (value) => {
+      // A slider that is being dragged is the operator's until it is let go.
+      if (document.activeElement === input && input.matches(":active")) return;
+      input.value = String(nearest(values, value));
+      reflect();
+    } };
+  };
+  const keep = stepped(KEEP_S, "keep_s", (value) => `${value} s`,
+    "How often the frame at the place of the camera is renewed, so that a change of laser power or exposure shows");
+  card.appendChild(labelled("Keep a frame every", keep.input, keep.reading));
+  card.appendChild(element("h3", null, "Next preview"));
+  const detail = element("div", "segmented");
+  const details = new Map();
+  for (const value of DETAILS) {
+    const button = textButton(String(value), null, `Keep one pixel of the camera in ${value}, along each side of the frame`);
+    button.dataset.detail = String(value);
+    button.addEventListener("click", () => post("/api/preview", { detail: value }));
+    details.set(value, button);
+    detail.appendChild(button);
+  }
+  const detailReading = element("span", "reading", "");
+  card.appendChild(labelled("Detail", detail, detailReading));
+  const plane = stepped(PLANE_UM, "plane_um", (value) => `${value} µm`,
+    "How far the stage moves, in any direction, before another frame is kept");
+  card.appendChild(labelled("Keep a plane every", plane.input, plane.reading));
+  card.setUi = (ui) => {
+    const about = ui.preview;
+    card.hidden = !about || ui.modes?.mode !== "preview";
+    if (!about) return;
+    keep.set(about.keep_s);
+    plane.set(about.plane_um);
+    for (const [value, button] of details) button.classList.toggle("on", value === about.detail);
+    detailReading.textContent = `1 pixel in ${about.detail}`;
+  };
+  card.setUi({});
+  return card;
+}
+
 /** How far a run has got, in words: "tile 2 of 4 · plane 212 of 480". Python says the
  * numbers with every plane (`progress`); what it does not say is left out. */
 function progressWords(progress, { withTile = true } = {}) {
@@ -523,6 +595,8 @@ function acquisitionsCard(viewer, post) {
     empty.textContent = ui.openable === true
       ? "Nothing here yet. Start an acquisition, or open a dataset from disk."
       : "Nothing here yet.";
+    // Preview lists no acquisition: its own box stands in this one's place.
+    card.hidden = ui.modes?.mode === "preview";
   };
   card.setUi({});
   card.setAcquisitions([]);
@@ -815,7 +889,11 @@ function channelRow(viewer, managed, contrast) {
   label.addEventListener("click", () => row.classList.toggle("wide"));
   const auto = textButton("Auto", "auto", "Keep setting the contrast from what is on screen");
   auto.addEventListener("click", () => contrast.setAuto(managed.name, !contrast.isAuto(managed.name)));
-  head.append(eye, swatch, label, auto);
+  // In a preview: the word "now" on the channel of the laser that is on the camera.
+  const now = element("span", "now", "now");
+  now.title = "The camera is on this laser now";
+  now.hidden = true;
+  head.append(eye, swatch, label, now, auto);
   row.appendChild(head);
 
   const layer = managed.layer;
@@ -881,6 +959,10 @@ function channelRow(viewer, managed, contrast) {
   const unhear = onRest(watch);
   return {
     row, reflect, setShown,
+    channel,
+    setNow: (on) => {
+      now.hidden = !on;
+    },
     dispose: () => {
       unhear();
       mounted?.dispose();
@@ -945,8 +1027,17 @@ function channelsCard(viewer, contrast) {
         }
         section.appendChild(made.row);
         made.setShown(!section.hidden);
+        made.setNow(onCamera !== null && group === PREVIEW && made.channel === onCamera);
       }
     }
+  };
+  // The laser that is on the camera, while a preview is being made; null otherwise.
+  let onCamera = null;
+  card.setUi = (ui) => {
+    const next = ui.modes?.mode === "preview" && ui.preview?.live ? ui.preview.on_camera ?? null : null;
+    if (next === onCamera) return;
+    onCamera = next;
+    rebuild();
   };
   let pending = null;
   const later = () => {
@@ -1134,22 +1225,34 @@ function followButton(follow, following, acquiring) {
   const text = element("span", "text", "Follow camera");
   button.append(dot, text);
   button.addEventListener("click", () => follow());
+  let preview = false; // in Preview the camera itself is followed, across the picture too
   const reflect = () => {
     button.hidden = !acquiring.value;
     button.classList.toggle("following", following.value);
     text.textContent = following.value ? "Follow camera" : "Back to camera";
-    button.title = following.value
-      ? "The view follows the camera: it shows the newest plane as it arrives"
-      : "The view stays where you put it. Press to follow the newest plane again";
+    if (preview) {
+      button.title = following.value
+        ? "The view follows the camera: it stays on the place and the depth the stage is at"
+        : "The view stays where you put it. Press to follow the camera again";
+    } else {
+      button.title = following.value
+        ? "The view follows the camera: it shows the newest plane as it arrives"
+        : "The view stays where you put it. Press to follow the newest plane again";
+    }
   };
   following.listeners.push(reflect);
   acquiring.listeners.push(reflect);
+  button.setUi = (ui) => {
+    preview = ui.modes?.mode === "preview";
+    reflect();
+  };
   reflect();
   return button;
 }
 
 /** The badge beside the buttons above the picture. It says which mode the picture is in
- * and where the microscope is: in Acquiring the tile and the plane. Saved has none. */
+ * and where the microscope is: in Preview the stage position, in Acquiring the tile and
+ * the plane. Saved has none. */
 function statusBadge() {
   const badge = element("div", "status");
   badge.id = "status";
@@ -1158,17 +1261,29 @@ function statusBadge() {
   badge.append(word, where);
   let mode = null;
   let progress = null;
+  let position = null; // the stage position as mesoSPIM shows it: x, y and z in micrometres
   const reflect = () => {
-    badge.hidden = mode !== "acquiring";
+    badge.hidden = mode !== "acquiring" && mode !== "preview";
     badge.className = `status ${mode ?? ""}`.trim();
     if (badge.hidden) return;
-    word.textContent = "Acquiring";
-    where.textContent = progressWords(progress);
+    if (mode === "preview") {
+      word.textContent = "Preview";
+      where.textContent = position === null ? ""
+        : ["x", "y", "z"].map((axis, at) => `${axis} ${Math.round(position[at])}`).join(SEPARATOR) + " µm";
+    } else {
+      word.textContent = "Acquiring";
+      where.textContent = progressWords(progress);
+    }
     where.hidden = !where.textContent;
   };
   badge.setUi = (ui) => {
     mode = ui.modes?.mode ?? null;
     reflect();
+  };
+  badge.setStage = (stage) => {
+    const next = stage?.fov?.position;
+    position = Array.isArray(next) && next.length === 3 ? next : null;
+    if (mode === "preview") reflect();
   };
   badge.setProgress = (next) => {
     progress = next ?? null;
@@ -1219,7 +1334,14 @@ function emptyState(post) {
     const shown = acquisitions.filter((entry) => entry.shown);
     const waiting = shown.filter((entry) => entry.empty === true);
     let words = null;
-    if (acquisitions.length === 0 && ui.modes?.mode === "saved" && ui.modes?.microscope === "acquiring") {
+    if (ui.modes?.mode === "preview") {
+      // Preview lists no acquisition. Before its first frame the picture says what it waits for.
+      if (layers === 0) {
+        words = ui.preview?.live
+          ? ["Waiting for the camera's first frame", "It is shown as soon as the camera delivers it."]
+          : ["No preview yet", "Press Live in mesoSPIM and move the stage. What the camera sees is drawn here, at the place it was taken."];
+      }
+    } else if (acquisitions.length === 0 && ui.modes?.mode === "saved" && ui.modes?.microscope === "acquiring") {
       // The operator chose Saved while a run goes on, and nothing saved is listed.
       words = ["Nothing saved is listed", "A run is being acquired. Choose Acquiring at the top of the panel to see it."];
     } else if (acquisitions.length === 0) {
@@ -1240,7 +1362,7 @@ function emptyState(post) {
     if (words === null) return;
     [title.textContent, text.textContent] = words;
     text.hidden = !words[1];
-    open.hidden = !(ui.openable === true && acquisitions.length === 0);
+    open.hidden = !(ui.openable === true && acquisitions.length === 0 && ui.modes?.mode !== "preview");
   };
   box.setUi = (next) => {
     ui = next;
@@ -1351,7 +1473,7 @@ class ControlPanel extends SidePanel {
     head.append(element("span", "title", "Volume Viewer"), parts.load, fold);
     // The volume view's own controls come before the channels: they are what was asked
     // for when 3D was chosen, and below the channels they were off the bottom of the window.
-    body.append(head, parts.modes, parts.acquisitions, parts.volume, parts.channels);
+    body.append(head, parts.modes, parts.preview, parts.acquisitions, parts.volume, parts.channels);
     this.addBody(body);
   }
 }
@@ -1366,6 +1488,7 @@ export function mountPanel(viewer, { fit, follow, framing, following, acquiring,
   const parts = {
     load: loadButtons(post),
     modes: modeSwitch(post),
+    preview: previewCard(post),
     acquisitions: acquisitionsCard(viewer, post),
     channels: channelsCard(viewer, contrast),
     volume: volumeCard(viewer, fit),
@@ -1393,7 +1516,8 @@ export function mountPanel(viewer, { fit, follow, framing, following, acquiring,
 
   const tools = element("div", "tools");
   const status = statusBadge();
-  tools.append(viewSwitch(viewer, fit), fitButton(fit, framing), followButton(follow, following, acquiring), status);
+  const follows = followButton(follow, following, acquiring);
+  tools.append(viewSwitch(viewer, fit), fitButton(fit, framing), follows, status);
   overlay.appendChild(tools);
 
   const corner = element("div", "corner");
@@ -1456,11 +1580,15 @@ export function mountPanel(viewer, { fit, follow, framing, following, acquiring,
     },
     setStage(stage) {
       parts.acquisitions.setStage(stage);
+      status.setStage(stage);
       aids.set(stage?.aids ?? null);
     },
     setUi(ui) {
       parts.load.setUi(ui);
       parts.modes.setUi(ui);
+      parts.preview.setUi(ui);
+      parts.channels.setUi(ui);
+      follows.setUi(ui);
       parts.acquisitions.setUi(ui);
       status.setUi(ui);
       empty.setUi(ui);

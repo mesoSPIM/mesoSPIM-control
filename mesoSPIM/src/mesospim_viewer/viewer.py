@@ -596,14 +596,21 @@ class Viewer:
 
         ``fov`` may also say how deep the camera looks, as ``"z"``: one number in
         micrometres, the depth of the plane that is in focus. The maps are flat and do
-        not use it; it is passed on for what is drawn in the picture itself."""
+        not use it; it is passed on for what is drawn in the picture itself.
+
+        It may also give the stage ``"position"`` as the operator reads it in mesoSPIM:
+        three numbers in micrometres, for x, y and z. In Preview the page says them
+        beside the mode's name."""
         self.start()
         assert self._server is not None
         if fov is not None:
             depth = fov.get("z")
+            position = fov.get("position")
             fov = {axis: [float(fov[axis][0]), float(fov[axis][1])] for axis in ("x", "y")}
             if depth is not None:
                 fov["z"] = float(depth)
+            if position is not None and len(position) == 3:
+                fov["position"] = [float(value) for value in position]
         self._server.scene.move_stage(fov)
 
     def aids(self, aids: dict | None) -> None:
@@ -809,6 +816,27 @@ class Viewer:
         self._server.scene.dress(
             modes={"mode": mode, "microscope": microscope, "available": [one for one in MODES if one in available]}
         )
+
+    def preview(self, about: dict | None) -> None:
+        """Say what the panel's Preview box shows, or None when no preview can be made.
+
+        ``about`` holds the settings as they stand: ``keep_s`` ("Keep a frame every",
+        in seconds), ``plane_um`` ("Keep a plane every", in micrometres) and ``detail``
+        (one pixel of the camera in this many). It may also name the laser that is on
+        the camera now (``on_camera``), which the panel marks among the channels with
+        the word "now", and say whether Live is on (``live``).
+        """
+        self.start()
+        assert self._server is not None
+        self._server.scene.dress(preview=dict(about) if about else None)
+
+    def on_preview(self, listener: Callable[[dict], None]) -> None:
+        """Hear the operator change a setting in the panel's Preview box:
+        ``listener(settings)``, with the settings that changed by name (``keep_s``,
+        ``plane_um``, ``detail``)."""
+        self.start()
+        assert self._server is not None
+        self._server.preview_listeners.append(listener)
 
     def on_remove(self, listener: Callable[[str], None]) -> None:
         """Hear the operator ask to take an acquisition off the view, by its layer name.

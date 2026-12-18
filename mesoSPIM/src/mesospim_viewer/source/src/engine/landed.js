@@ -63,6 +63,32 @@ export function landedAnywhere(viewer) {
   }
 }
 
+const CHANGED_RPC_ID = "mesospim.changed"; // as in worker_landed.js
+
+/**
+ * Files of a store were written again (a preview's blocks are): the chunks that
+ * come from them are read once more, and each stays on screen until its new copy
+ * is there. `store` is named as for `landed`.
+ */
+export function changed(viewer, store, files) {
+  const whole = `/${store}/`;
+  for (const [source, path] of chunkSources(viewer)) {
+    if (!path.startsWith(whole)) continue;
+    const prefix = `${path.split("/").slice(1, 3).join("/")}/`;
+    source.rpc.invoke(CHANGED_RPC_ID, { source: source.rpcId, prefix, files });
+  }
+}
+
+/** Read again every chunk of every store whose address begins with `start`
+ * (`running/preview-`): for a page that missed which of them were written again. */
+export function changedIn(viewer, start) {
+  for (const [source, path] of chunkSources(viewer)) {
+    if (!path.startsWith(`/${start}`)) continue;
+    const prefix = `${path.split("/").slice(1, 3).join("/")}/`;
+    source.rpc.invoke(CHANGED_RPC_ID, { source: source.rpcId, prefix });
+  }
+}
+
 function sourcesOf(viewer, store) {
   const whole = `/${store}/`;
   const revised = `/${store}.`;

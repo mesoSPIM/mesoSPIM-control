@@ -211,8 +211,11 @@ def make_window_class():
 
         def stage(self, fov: dict | None) -> None:
             """Where the camera looks now, drawn on the maps (see :meth:`Viewer.stage`).
-            Only a few bytes for the page; nothing waits for the library."""
+            Only a few bytes for the page; nothing waits for the library. The library is
+            told as well, in its own thread: in Preview it draws the camera's outline
+            in the picture and follows it."""
             self.viewer.stage(fov)
+            self._later(lambda: self.library.camera(fov))
 
         def unfold_table(self) -> None:
             """Show the map of the acquisition table in the list."""
@@ -221,6 +224,32 @@ def make_window_class():
         def end_run(self) -> None:
             """The whole run is over (see :meth:`Library.end_run`)."""
             self._later(self.library.end_run)
+
+        # -- the preview: what the camera sees while Live is on ----------------------------
+
+        def use_previews(self, previews) -> None:
+            """Give the window the object that makes previews (``preview.Previews``).
+            The Preview mode can be chosen from then on (see :meth:`Library.use_previews`)."""
+            self._later(lambda: self.library.use_previews(previews))
+
+        def begin_preview(self, previews=None) -> None:
+            """The operator pressed Live: a new preview begins (see :meth:`Library.begin_preview`)."""
+            self._later(lambda: self.library.begin_preview(previews))
+
+        def preview_frame(self, at: float, frame, about: dict) -> None:
+            """A frame of Live, already thinned out, with the time it was taken at and
+            what mesoSPIM knows about it (see :meth:`Library.preview_frame`).
+
+            Returns at once: the frame is put into the preview off the GUI thread. A
+            frame is passed over while the viewer has fallen behind.
+            """
+            if self._feed.qsize() > WAITING_PLANES:
+                return
+            self._later(lambda: self.library.preview_frame(at, frame, **about))
+
+        def end_preview(self) -> None:
+            """Live has stopped (see :meth:`Library.end_preview`)."""
+            self._later(self.library.end_preview)
 
         def _enqueue(self, item: tuple) -> None:
             self._feed.put_nowait(item)

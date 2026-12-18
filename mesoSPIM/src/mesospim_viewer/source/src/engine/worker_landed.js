@@ -131,6 +131,71 @@ registerRPC(LANDED_RPC_ID, function landed(x) {
   if (any) manager.scheduleUpdate();
 });
 
+// -- chunks that were written again ------------------------------------------------
+//
+// The image data of a preview is not written once: the newest frame at a place
+// writes over the one before, and the frame the camera sees now is renewed a few
+// times a second. Such a chunk has data in it and is on screen, so "landed" above
+// leaves it alone. Reading it again the stock way frees it first, and the plane
+// would go black until the new copy had arrived.
+//
+// Here the chunk is queued again while the page keeps the copy it has: the flag
+// the build adds for a whole source that is read again (`staleFrontendCopy`,
+// scripts/neuroglancer.mjs) is set on this one chunk. The page shows the old copy
+// until the new one replaces it, and lets it go if the chunk is no longer wanted.
+
+export const CHANGED_RPC_ID = "mesospim.changed";
+
+function readAgainKeeping(manager, chunk) {
+  switch (chunk.state) {
+    case ChunkState.QUEUED:
+      return; // not read yet: it will be read as it is now
+    case ChunkState.DOWNLOADING: {
+      // Asked for before it was written again: that answer may be the old one.
+      const controller = chunk.downloadAbortController;
+      chunk.downloadAbortController = undefined;
+      controller?.abort(new DOMException("chunk download cancelled", "AbortError"));
+      break;
+    }
+    case ChunkState.SYSTEM_MEMORY_WORKER:
+      chunk.freeSystemMemory();
+      break;
+    case ChunkState.SYSTEM_MEMORY:
+    case ChunkState.GPU_MEMORY:
+      chunk.staleFrontendCopy = true;
+      break;
+    default:
+      return;
+  }
+  manager.updateChunkState(chunk, ChunkState.QUEUED);
+}
+
+/**
+ * `{ source, prefix, files }`: of the chunk source `source`, read again the chunks
+ * whose file, below `prefix`, is listed in `files`, whether or not they held data,
+ * and keep each on screen until its new copy is there. Without `files`, every
+ * chunk of the source is read again.
+ */
+registerRPC(CHANGED_RPC_ID, function changed(x) {
+  const source = this.get(x.source);
+  if (source === undefined || source.chunks === undefined) return;
+  const prefix = x.prefix ?? "";
+  const listed = x.files ? new Set(x.files) : null;
+  const named = (file) => {
+    if (typeof file !== "string") return false;
+    const at = file.indexOf(prefix);
+    return at !== -1 && (listed === null || listed.has(file.slice(at + prefix.length)));
+  };
+  const manager = source.chunkManager.queueManager;
+  let any = false;
+  for (const chunk of Array.from(source.chunks.values())) {
+    if (chunk.fileKey === undefined || !named(chunk.fileKey)) continue;
+    readAgainKeeping(manager, chunk);
+    any = true;
+  }
+  if (any) manager.scheduleUpdate();
+});
+
 // -- chunks wanted before they are looked at ---------------------------------------
 //
 // Stepping to a plane whose chunk is not loaded shows nothing until it is: the

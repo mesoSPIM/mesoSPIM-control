@@ -54,6 +54,7 @@ from . import filestack
 from .landing import Landing, Progress, newest_change
 from .running import Held, RunningStack, Stack
 from .omezarr import Channel, NotAStore, NotSupported, Store, read_levels, read_store
+from .preview import MEMORY_BYTES, Changes, Preview, Previews, Reading
 from .server import MODES
 from .viewer import Viewer
 
@@ -126,6 +127,13 @@ RUNNING_BYTES = 1 << 30
 # The entry at the top of the list that draws the acquisition table: the tiles planned,
 # before any of them is acquired (Library.plan). It holds no image data.
 TABLE = "Acquisition table"
+# The layer the image data of a preview is shown in. No acquisition is listed under this name.
+PREVIEW = "Preview"
+# What the picture says when a preview kept in memory has reached its limit.
+PREVIEW_FULL = (
+    "This preview has reached {gigabytes:.0f} GB and keeps no more frames. "
+    "The camera's current frame is still shown. Press Live again to begin a new preview."
+)
 
 # The time index mesoSPIM writes into file names while running a time lapse:
 # 'Sample.ome.zarr' becomes 'Sample.ome_Time003.zarr'.
@@ -444,11 +452,33 @@ class Library:
         self._resolved: dict[Path, Path] = {}
         # Acquisitions of the watched folder the operator took off the list: not listed again.
         self._dismissed: set[Path] = set()
-        # The mode the window is in ("acquiring" or "saved"), and the one the microscope
-        # itself is in: "acquiring" while a run goes on, "saved" otherwise. They differ
-        # when the operator has chosen a mode by hand on the panel's switch.
+        # The mode the window is in ("preview", "acquiring" or "saved"), and the one the
+        # microscope itself is in: "acquiring" while a run goes on, "preview" while
+        # mesoSPIM's Live is on and after it has stopped, until a run starts, and "saved"
+        # otherwise. They differ when the operator has chosen a mode by hand on the
+        # panel's switch.
         self.mode = "saved"
         self.microscope = "saved"
+        # The preview. ``previews`` makes them (preview.Previews) and belongs to whoever
+        # listens to the microscope; None until it is given (use_previews), and Preview
+        # cannot be chosen until then. ``_previewing`` says that Live is on or was on
+        # last, with no run since, and ``_preview_live`` that it is on now.
+        self.previews: Previews | None = None
+        self._previewing = False
+        self._preview_live = False
+        # The stores of the preview that are on the picture: for each laser's kept
+        # frames ("kept") and current frame ("now"), the name the page reads the store
+        # under and the size the store had when it was given that name.
+        self._preview_on: dict[tuple[str, str], tuple[str, int]] = {}
+        self._preview_shown: Preview | None = None
+        # Stores given to the page anew because they grew: the earlier names, each with
+        # the time after which the server forgets it.
+        self._preview_outgoing: list[tuple[float, str]] = []
+        self._preview_fit = False  # a new preview has begun: its first picture is fitted
+        self._preview_said: dict | None = None
+        # Where the camera looks now, as the microscope last said (camera): x and y from
+        # low to high and the depth z, in micrometres.
+        self._camera: dict | None = None
         # poll() runs on a timer, the rest on the page's or the microscope's request.
         self._lock = threading.RLock()
         viewer.on_show(self.show)
@@ -462,26 +492,38 @@ class Library:
         """The operator chose a mode on the panel's switch.
 
         Saved can be chosen at any time. Acquiring can be chosen while a run goes on;
-        otherwise there is nothing for it to show, and the choice is passed over. The
-        mode stays as chosen until the microscope starts something new or finishes a
-        run. A run that goes on is followed all the while, whichever mode is on screen.
+        otherwise there is nothing for it to show, and the choice is passed over.
+        Preview can be chosen whenever no run goes on, once the window has been given
+        what makes previews (use_previews). The mode stays as chosen until the
+        microscope starts something new or finishes a run. A run that goes on is
+        followed all the while, whichever mode is on screen.
         """
         with self._in_turn():
             if self._closed or mode not in MODES or mode == self.mode:
                 return
             now = self.clock()
-            if mode == "preview" or (mode == "acquiring" and not self._run_goes_on(now)):
+            if mode not in self._available(self._run_goes_on(now)):
                 return
             self.mode = mode
             self._offer()
+            self._outline()
             self._point(now)
 
     def _run_goes_on(self, now: float) -> bool:
         return any(self._is_live(dataset, now) for dataset in self.datasets)
 
+    def _available(self, going: bool) -> tuple[str, ...]:
+        """The modes that can be chosen now. Preview and Acquiring never at the same
+        time: the microscope does one or the other."""
+        if going:
+            return ("acquiring", "saved")
+        return ("preview", "saved") if self.previews is not None else ("saved",)
+
     def _belongs(self, dataset: Dataset, now: float) -> bool:
         """Whether an acquisition is part of the mode the window is in: the run in
-        progress in Acquiring, everything else in Saved."""
+        progress in Acquiring, everything else in Saved. Preview holds no acquisition."""
+        if self.mode == "preview":
+            return False
         return self._is_live(dataset, now) == (self.mode == "acquiring")
 
     def _settle_mode(self, now: float) -> None:
@@ -489,19 +531,24 @@ class Library:
         with the mode.
 
         When a run starts the window goes to Acquiring, and when it ends to Saved,
-        whatever the operator had chosen before. In between, the operator's choice
-        stands.
+        whatever the operator had chosen before. When Live is pressed it goes to
+        Preview (begin_preview), and stays there after Live has stopped. In between,
+        the operator's choice stands.
         """
         going = self._run_goes_on(now)
-        microscope = "acquiring" if going else "saved"
+        if going:
+            self._previewing = False  # a run has started: the microscope has left Preview
+        microscope = "acquiring" if going else ("preview" if self._previewing else "saved")
         if microscope != self.microscope:
             self.microscope = microscope
             self.mode = microscope
+        if self.mode == "preview" and going:
+            self.mode = "acquiring"
         # Said before the picture is changed: the page notes where the view is while the
         # old picture is still up, and goes back there once the new one is.
-        self.viewer.modes(
-            self.mode, microscope=self.microscope, available=("acquiring", "saved") if going else ("saved",)
-        )
+        self.viewer.modes(self.mode, microscope=self.microscope, available=self._available(going))
+        if self.mode != "preview":
+            self._take_preview_off()
         # First what leaves the picture, then what comes back to it.
         for dataset in self.datasets:
             if dataset.shown and not self._belongs(dataset, now):
@@ -535,6 +582,201 @@ class Library:
                 dataset.by_hand = by_hand
                 self._look(dataset, now)
                 self._put_running_stacks_on(dataset)
+        if self.mode == "preview":
+            self._put_preview_on()
+
+    # -- the preview: what the camera sees while Live is on ------------------------------
+
+    def use_previews(self, previews: Previews | None) -> None:
+        """Give the library what makes previews (``preview.Previews``). It belongs to
+        whoever listens to the microscope and outlives this window. From now on the
+        Preview mode can be chosen on the panel's switch, and the settings of its
+        Preview box are passed on to ``previews``."""
+        with self._in_turn():
+            if self._closed or previews is None or previews is self.previews:
+                return
+            first = self.previews is None
+            self.previews = previews
+            if first:
+                self.viewer.on_preview(self.set_preview)
+            self._say_preview()
+            self._offer()
+
+    def set_preview(self, settings: dict) -> None:
+        """The operator changed a setting in the panel's Preview box (``keep_s``,
+        ``plane_um``, ``detail``; see ``preview.Settings``)."""
+        with self._in_turn():
+            if self._closed or self.previews is None:
+                return
+            self.previews.set(**settings)
+            self._say_preview()
+
+    def _say_preview(self) -> None:
+        """Tell the panel what its Preview box shows: the settings as they stand, the
+        laser that is on the camera, and whether Live is on."""
+        previews = self.previews
+        if previews is None:
+            return
+        settings = previews.settings
+        current = previews.current
+        said = {
+            "keep_s": settings.keep_s,
+            "plane_um": settings.plane_um,
+            "detail": settings.detail,
+            "live": self._preview_live,
+            "on_camera": current.on_camera if (current is not None and self._preview_live) else None,
+        }
+        if said != self._preview_said:
+            self._preview_said = said
+            self.viewer.preview(said)
+
+    def begin_preview(self, previews: Previews | None = None) -> None:
+        """The operator pressed Live in mesoSPIM: a new, empty preview begins, and the
+        window goes to Preview, whatever mode the operator had chosen. The preview
+        before it leaves the picture."""
+        if previews is not None:
+            self.use_previews(previews)
+        with self._in_turn():
+            if self._closed or self.previews is None:
+                return
+            now = self.clock()
+            self._preview_live = True
+            if self._run_goes_on(now):
+                return  # a run goes on: the microscope cannot be in Live as well
+            self._previewing = True
+            self.microscope = self.mode = "preview"
+            self._take_preview_off()
+            self._preview_shown = None
+            self._preview_fit = True
+            self._say_preview()
+            self._offer()
+            self._outline()
+            self._point(now)
+
+    def preview_frame(self, at: float, frame, **about) -> None:
+        """A frame of Live, thinned out, taken at the time ``at``. ``about`` is what
+        ``Previews.frame`` takes: the size of a pixel, the laser, the zoom, the place
+        of the stage, the sample's angle and the zeros of the stage axes.
+
+        The frame is put into the preview, which decides whether to keep it, and the
+        page is told what changed."""
+        previews = self.previews
+        if previews is None or self._closed:
+            return
+        # Put into the store with the library let go: the page's and the operator's
+        # requests need not wait for it.
+        changes = previews.frame(at, frame, **about)
+        with self._in_turn():
+            if self._closed:
+                return
+            if not self._preview_live and previews.live:
+                self._preview_live = True
+            self._preview_changed(changes)
+
+    def end_preview(self) -> None:
+        """Live has stopped. The preview stays on the picture as it is, and the window
+        stays in Preview, until Live is pressed again or a run starts."""
+        with self._in_turn():
+            self._preview_live = False
+            if self._closed:
+                return
+            self._say_preview()
+            self._point(self.clock())
+
+    def camera(self, fov: dict | None) -> None:
+        """Where the microscope's camera looks now: x and y from low to high and the
+        depth ``z``, in micrometres, or None when that is not known. In Preview its
+        outline is drawn in the picture, and a view that follows the camera goes there."""
+        place = None
+        if fov and all(axis in fov for axis in ("x", "y", "z")):
+            place = {"x": [float(fov["x"][0]), float(fov["x"][1])], "y": [float(fov["y"][0]), float(fov["y"][1])],
+                     "z": float(fov["z"])}
+        with self._in_turn():
+            if place == self._camera or self._closed:
+                return
+            self._camera = place
+            if self.mode == "preview":
+                self._outline()
+                self._point(self.clock())
+
+    def _preview_changed(self, changes: Changes) -> None:
+        """Bring the picture in line with what a frame changed in the preview."""
+        if changes.began:
+            # Another preview: what the page has of the one before is let go.
+            self._take_preview_off()
+            self._preview_fit = True
+        if changes.full:
+            self.viewer.say(PREVIEW_FULL.format(gigabytes=MEMORY_BYTES / 2**30))
+        if changes.lasers or changes.began:
+            self._say_preview()
+        if self.mode != "preview":
+            return  # made all the same, and shown when the window is in Preview again
+        self._put_preview_on(changes)
+        self._say_preview()
+        self._outline()
+        self._point(self.clock())
+
+    def _put_preview_on(self, changes: Changes | None = None) -> None:
+        """Show the current preview's image data, and tell the page which blocks of it
+        were written again.
+
+        Each laser has two stores: the frames that were kept, and the frame the camera
+        sees now. A store is given to the page under a name. When it has grown, its
+        blocks are numbered from another corner, so the page is given it again under a
+        new name, and the earlier one stays until the new one's picture is up.
+        """
+        preview = self.previews.current if self.previews is not None else None
+        if preview is None:
+            return
+        if preview is not self._preview_shown:
+            self._take_preview_off()
+            self._preview_shown = preview
+        now = self.clock()
+        self._forget_outgoing_preview_stores(now)
+        added = False
+        for laser, held in list(preview.lasers.items()):
+            for which, store in (("kept", held.kept), ("now", held.now)):
+                if store.low is None:
+                    continue  # nothing was written into it yet
+                on = self._preview_on.get((laser, which))
+                if on is not None and on[1] == store.revision:
+                    files = changes.files.get((laser, which)) if changes is not None else None
+                    if files:
+                        self.viewer.running_changed(on[0], files)
+                    continue
+                name = self.viewer.add_running(PREVIEW, Reading(store), preview.channel(laser), kind="preview")
+                self._preview_on[(laser, which)] = (name, store.revision)
+                added = True
+                if on is not None:
+                    self.viewer.retire_running(on[0])
+                    self._preview_outgoing.append((now + HAND_OVER_S, on[0]))
+        if added and self._preview_fit:
+            # A new preview begins: its first picture is fitted, and from then on the
+            # view is the operator's.
+            self._preview_fit = False
+            self.viewer.fit()
+
+    def _take_preview_off(self) -> None:
+        """Take the preview's image data off the picture. The preview itself is kept by
+        whoever makes it, and is put back when the window is in Preview again."""
+        if not self._preview_on and not self._preview_outgoing:
+            return
+        for name, _ in self._preview_on.values():
+            self.viewer.remove_running(name)
+        for _, name in self._preview_outgoing:
+            self.viewer.remove_running(name)
+        self._preview_on = {}
+        self._preview_outgoing = []
+
+    def _forget_outgoing_preview_stores(self, now: float) -> None:
+        """Let go of the earlier names of preview stores that have grown, once the page
+        has had time to move on to the new ones."""
+        due = [name for until, name in self._preview_outgoing if until <= now]
+        if not due:
+            return
+        self._preview_outgoing = [(until, name) for until, name in self._preview_outgoing if until > now]
+        for name in due:
+            self.viewer.remove_running(name)
 
     def close(self) -> None:
         """The window is going: nothing is looked at or shown any more.
@@ -583,7 +825,7 @@ class Library:
 
     def _new(self, name: str, path: Path | None, **about) -> Dataset:
         # Never named like the acquisition table's entry, which is always listed.
-        dataset = Dataset(name=free_name([TABLE, *self.names], name), path=path, **about)
+        dataset = Dataset(name=free_name([TABLE, PREVIEW, *self.names], name), path=path, **about)
         self.datasets.append(dataset)
         return dataset
 
@@ -1457,6 +1699,8 @@ class Library:
                 return
             self._plan = plan
             self._offer()
+            if self.mode == "preview":
+                self._outline()  # in Preview the table's tiles are outlines in the picture
 
     def _table_entry(self) -> dict | None:
         places, selected, channels = self._plan
@@ -1502,9 +1746,10 @@ class Library:
         offered = []
         # A dataset opened from disk is not the microscope's: while one is listed, the
         # acquisition table is left out, so that its tiles are not mixed with the dataset's.
-        # In Acquiring the list holds the run in progress and nothing else.
+        # In Acquiring the list holds the run in progress and nothing else. In Preview it
+        # holds nothing: the tiles of the table are drawn in the picture, as outlines.
         opened = any(dataset.opened for dataset in self.datasets)
-        table = None if opened or self.mode == "acquiring" else self._table_entry()
+        table = None if opened or self.mode != "saved" else self._table_entry()
         if table is not None:
             offered.append(table)
         for dataset in self.datasets:
@@ -1543,7 +1788,15 @@ class Library:
 
         They are worked out from what the panel lists, so the picture and the list
         always agree. An acquisition that is not shown has no outlines, and neither
-        has the acquisition table, which holds no data."""
+        has the acquisition table, which holds no data.
+
+        In Preview they are other things: the box is around what has been explored so
+        far together with the tiles of the acquisition table, those tiles are outlined
+        as planned, so that the operator sees where they will acquire, and the blue
+        outline is around the frame the camera sees now."""
+        if self.mode == "preview":
+            self.viewer.aids(self._preview_aids())
+            return
         tiles = []
         spans: dict[str, list[float]] = {"x": [], "y": [], "z": []}
         for entry in self._offered or ():
@@ -1564,6 +1817,38 @@ class Library:
             if self._newest is not None:
                 aids["newest"] = self._newest
         self.viewer.aids(aids or None)
+
+    def _preview_aids(self) -> dict | None:
+        """The box and outlines of Preview (see _outline), or None with nothing to draw."""
+        tiles = []
+        spans: dict[str, list[float]] = {"x": [], "y": [], "z": []}
+        for _name, (x0, x1, y0, y1, z0, z1) in self._plan[0]:
+            tiles.append({"x": [x0, x1], "y": [y0, y1], "state": "planned"})
+            for axis, edges in (("x", (x0, x1)), ("y", (y0, y1)), ("z", (z0, z1))):
+                spans[axis].extend(edges)
+        preview = self._preview_shown
+        explored = preview.explored_um if preview is not None else None
+        if explored is not None:
+            for axis in spans:
+                spans[axis].extend(explored[axis])
+        aids: dict = {}
+        camera = self._camera
+        if camera is not None:
+            # On the floor as the tile the microscope is at, and at its own depth.
+            tiles.append({"x": camera["x"], "y": camera["y"], "state": "acquiring"})
+            aids["newest"] = camera
+            for axis in ("x", "y"):
+                spans[axis].extend(camera[axis])
+            spans["z"].append(camera["z"])
+        if tiles:
+            aids["tiles"] = tiles
+        if all(spans.values()):
+            box = {axis: [min(edges), max(edges)] for axis, edges in spans.items()}
+            if box["z"][1] <= box["z"][0]:
+                # One plane only: the box is given the depth of that plane.
+                box["z"][1] = box["z"][0] + (preview.voxel_um[0] if preview is not None else 1.0)
+            aids["box"] = box
+        return aids or None
 
     def _mark_newest(self, place: dict | None, depth: float | None = None) -> None:
         """Remember where the newest plane of the run lies (the place of its tile and
@@ -1701,6 +1986,18 @@ class Library:
 
     def _point(self, now: float) -> None:
         """Say where the newest data is, for a view that follows the acquisition."""
+        if self.mode == "preview":
+            # In Preview the view follows the camera itself: across as well as in depth,
+            # for as long as Live is on.
+            self._newest = None
+            camera = self._camera
+            if self._preview_live and camera is not None and self._preview_on:
+                self.viewer.look_at_newest(
+                    x=(camera["x"][0] + camera["x"][1]) / 2, y=(camera["y"][0] + camera["y"][1]) / 2, z=camera["z"]
+                )
+            else:
+                self.viewer.look_at_newest()
+            return
         held = self._acquiring()
         if held is not None and held.name:
             depth = held.running.newest_um
