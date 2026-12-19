@@ -9,8 +9,9 @@ the benchtop mesoSPIM's computer). The work is on the fork
 `thomdehoog/mesoSPIM-control`, branch `claude/loving-dijkstra-pki6sn`, built on
 upstream's `release/candidate-py312` at `f9bde59`. A pull request is open on the
 fork, against the fork's `release/candidate-py312`:
-https://github.com/thomdehoog/mesoSPIM-control/pull/12. None is open on the
-public repository yet.
+https://github.com/thomdehoog/mesoSPIM-control/pull/12. The same branch is
+open on the public repository as
+https://github.com/mesoSPIM/mesoSPIM-control/pull/124.
 
 ## Where it stands
 
