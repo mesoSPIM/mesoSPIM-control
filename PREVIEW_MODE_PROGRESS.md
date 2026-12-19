@@ -7,7 +7,10 @@ prompt for starting the next session is at the end.
 Written on 2026-12-19, after a session on the microscope PC (Windows 11, RTX 5080,
 the benchtop mesoSPIM's computer). The work is on the fork
 `thomdehoog/mesoSPIM-control`, branch `claude/loving-dijkstra-pki6sn`, built on
-upstream's `release/candidate-py312` at `f9bde59`. No pull request is open.
+upstream's `release/candidate-py312` at `f9bde59`. A pull request is open on the
+fork, against the fork's `release/candidate-py312`:
+https://github.com/thomdehoog/mesoSPIM-control/pull/12. None is open on the
+public repository yet.
 
 ## Where it stands
 
@@ -220,7 +223,9 @@ Taken on the microscope PC.
    before anything else; if it is smooth, the figure was the script's.
 3. **The microscope**: the fourteen checks in `WINDOWS_CHECK.md`. Put
    `preview_folder` into the microscope's configuration first.
-4. Then decide about a pull request. The plan meant one for each package.
+4. Then the pull request on the public repository. The one on the fork (#12)
+   holds all packages together; the plan meant one for each package. Decide
+   before that whether this page and the plan stay in the repository root.
 
 ## A prompt for the next session
 
@@ -249,6 +254,7 @@ propose a fix; wait for my answer before you change a file. Do not touch
 hardware behaviour, and do not switch a laser on or move the stage yourself:
 I do that.
 
-Commit and push to the branch. Do not open a pull request unless I ask.
+Commit and push to the branch; that updates pull request #12 on the fork. Do
+not open a pull request on the public repository unless I ask.
 Update PREVIEW_MODE_PROGRESS.md at the end of the session.
 ```
