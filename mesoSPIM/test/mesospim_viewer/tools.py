@@ -76,7 +76,7 @@ def events(view) -> list[dict]:
 
 def landed(view, store: str = "data/") -> list[tuple[str, list[str] | None]]:
     """The files named to the page as landed, as (store, files), oldest first:
-    of the stores on disk, or with ``store="live/"`` of the stacks in memory."""
+    of the stores on disk, or with ``store="running/"`` of the stacks in memory."""
     return [
         (event["store"], event.get("files"))
         for event in events(view)
@@ -90,8 +90,21 @@ def offered(view) -> dict[str, dict]:
 
 
 def follow(view) -> dict:
-    """Where a live view is told to look, without the count of how often that moved."""
-    return {key: value for key, value in view._server.scene.follow.items() if key != "count"}
+    """Where a view that follows the run is told to look, without the count of how often
+    that moved and without how far the run has got (see :func:`progress`)."""
+    return {key: value for key, value in view._server.scene.follow.items() if key not in ("count", "progress")}
+
+
+def progress(view) -> dict | None:
+    """How far the run being acquired has got, as the page is told with every plane: its
+    tile and plane, or None when nothing is being followed."""
+    return view._server.scene.follow.get("progress")
+
+
+def modes(view) -> dict | None:
+    """What the switch at the top of the panel is told: the mode on screen, the one the
+    microscope is in, and the ones that can be chosen."""
+    return view._server.scene.ui.get("modes")
 
 
 def sources(view, acquisition: str) -> dict[str, str]:

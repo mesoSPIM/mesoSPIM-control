@@ -81,23 +81,29 @@ button.icon.off { color: var(--text-muted); }
 /* -- the blocks' heads: their place in the order the operator uses them ----------- */
 .card-head .count { color: var(--text-muted); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; }
 
-/* -- where the data comes from: two small buttons in the panel's head -------------- */
+/* -- where the data comes from: one small button in the panel's head --------------- */
 .load { flex: 0 0 auto; display: flex; align-items: center; margin-right: 6px; }
 .load[hidden] { display: none; }
-.load > * + * { margin-left: 6px; }
-.load .open, .live-toggle {
+.load .open {
   display: inline-flex; align-items: center; height: 26px; padding: 0 10px;
   background: var(--control-bg); border: 1px solid var(--control-border); border-radius: 13px;
   color: var(--text-primary); font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap;
 }
-.load .open[hidden], .live-toggle[hidden] { display: none; }
-.load .open:hover, .live-toggle:hover { border-color: #46546a; }
+.load .open[hidden] { display: none; }
+.load .open:hover { border-color: #46546a; }
 .load .open svg { flex: 0 0 auto; width: 13px; height: 13px; margin-right: 5px; fill: none; stroke: var(--text-muted); stroke-width: 1.8; stroke-linejoin: round; }
-.live-toggle .live-dot { width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: #4a5462; }
-.live-toggle .live-word { font-size: 10px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: var(--text-muted); }
-.live-toggle.on { border-color: #23633a; background: linear-gradient(180deg, rgba(63, 185, 80, 0.15), rgba(63, 185, 80, 0.02)), var(--control-bg); }
-.live-toggle.on .live-dot { background: #3fb950; box-shadow: 0 0 0 3px rgba(63, 185, 80, 0.18); }
-.live-toggle.on .live-word { color: #56d364; }
+
+/* -- the three modes: Preview, Acquiring, Saved --------------------------------------
+   The one on screen is filled blue. The one the microscope is in carries a small green
+   dot. One that cannot be chosen now is dimmed. */
+/* Its border counts into its width: it sits in the panel itself, which it must not widen. */
+.segmented.modes { box-sizing: border-box; }
+.segmented.modes[hidden] { display: none; }
+.segmented.modes button { display: inline-flex; align-items: center; justify-content: center; padding: 7px 0; }
+.segmented.modes button .dot { width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: #3fb950; display: none; }
+.segmented.modes button.microscope .dot { display: inline-block; }
+.segmented.modes button:disabled { color: var(--text-muted); opacity: 0.55; cursor: default; }
+.segmented.modes button:disabled:hover { color: var(--text-muted); }
 
 /* -- the acquisitions: a raised bar each, the map of its positions in a lighter area below -- */
 /* No scrolling of its own: the panel scrolls, one scrollbar. */
@@ -136,8 +142,7 @@ button.icon.off { color: var(--text-muted); }
   flex: 0 0 auto; padding: 3px 6px; border-radius: 4px; border: 1px solid var(--control-border);
   font-size: 10px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: var(--text-muted);
 }
-.acquisition .badge.live { color: #56d364; border-color: #23633a; background: rgba(46, 160, 67, 0.16); }
-.acquisition .badge.paused { color: #e3b341; border-color: #6b5420; background: rgba(187, 128, 9, 0.15); }
+.acquisition .badge.acquiring { color: #9cc7ff; border-color: #2a4f80; background: rgba(47, 129, 247, 0.18); }
 .acquisition .badge.planned { border-style: dashed; }
 .acquisition .table-icon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 28px; height: 26px; color: var(--text-muted); }
 .acquisition .table-icon svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; }
@@ -213,7 +218,50 @@ p.positions.hint { padding: 8px 10px; }
 .row.labelled > input[type="range"] { flex: 1; min-width: 0; margin-top: 0; margin-bottom: 0; margin-right: 0; }
 .row.labelled > .reading { flex: 0 0 62px; text-align: right; font-size: 12px; color: var(--text-primary); font-variant-numeric: tabular-nums; }
 .row.labelled.disabled { opacity: 0.4; pointer-events: none; }
-.card.volume h2 { margin-bottom: 2px; }
+/* -- the Preview box: what is kept of the camera's frames while Live is on. It stands
+   where the acquisitions stand in the other modes, and has the green of the mode. */
+.card.preview { border-color: rgba(63, 185, 80, 0.55); }
+.card.preview h2 { color: #7ee787; margin-bottom: 2px; }
+.card.preview h3 { margin: 12px 0 0 0; font-size: 11px; font-weight: 600; color: var(--text-muted); }
+.card.preview .row.labelled > .label { flex: 0 0 122px; white-space: nowrap; }
+.card.preview .row.labelled > .reading { flex: 0 0 70px; white-space: nowrap; }
+/* -- the list of previews: one is shown at a time, and the one being made is marked */
+.card.previews .list { display: flex; flex-direction: column; }
+.preview-entry {
+  flex: 0 0 auto; padding: 6px 8px; cursor: pointer;
+  background: #222a35; border: 1px solid var(--control-border); border-radius: 8px;
+}
+.preview-entry + .preview-entry { margin-top: 6px; }
+.preview-entry:hover { border-color: var(--accent); }
+.preview-entry.shown { border-color: rgba(63, 185, 80, 0.7); cursor: default; }
+.preview-entry .row { display: flex; align-items: center; }
+.preview-entry .dot { flex: 0 0 auto; width: 9px; height: 9px; margin-right: 8px; border-radius: 50%; border: 1px solid var(--text-muted); }
+.preview-entry.shown .dot { background: #3fb950; border-color: #3fb950; }
+.preview-entry .name { flex: 1; min-width: 0; color: var(--text-bright); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.preview-entry .sub { margin: 2px 0 0 18px; color: var(--text-muted); font-size: 12px; }
+.preview-entry .badge.now { flex: 0 0 auto; padding: 1px 7px; border-radius: 9px; border: 1px solid rgba(63, 185, 80, 0.55); color: #7ee787; font-size: 11px; font-weight: 600; }
+.preview-entry .remove { flex: 0 0 auto; width: auto; min-width: 24px; height: 22px; padding: 0 4px; color: var(--text-muted); visibility: hidden; }
+.preview-entry:hover .remove, .preview-entry .remove.sure { visibility: visible; }
+.preview-entry .remove:hover, .preview-entry .remove.sure { color: #ff7b72; }
+.preview-entry .remove.sure { font-size: 12px; font-weight: 600; }
+.card.previews .disk { margin-top: 10px; }
+.card.previews .disk[hidden] { display: none; }
+.card.previews .disk .row.labelled { margin-top: 0; }
+.card.previews .disk .reading { flex: 1; text-align: left; white-space: nowrap; }
+.card.previews .disk button { flex: 0 0 auto; padding: 2px 9px; border-radius: 6px; border: 1px solid var(--control-border); background: var(--control-bg); color: var(--text-primary); cursor: pointer; font-size: 12px; }
+.card.previews .disk button:hover { border-color: var(--accent); }
+.card.previews .disk .bar { height: 4px; margin-top: 6px; border-radius: 2px; background: var(--slider-track); overflow: hidden; }
+.card.previews .disk .bar .fill { height: 100%; width: 0; background: #3fb950; }
+.card.previews .disk .bar.nearly .fill { background: #d29922; }
+.card.previews .disk .limit { margin-top: 8px; }
+.card.previews .disk .limit[hidden] { display: none; }
+.card.previews .disk .limit input { flex: 1; min-width: 0; padding: 3px 6px; background: var(--control-bg); border: 1px solid var(--control-border); border-radius: 6px; color: var(--text-bright); }
+/* The channel the camera is on, among the channels of a preview. */
+.channel .now {
+  flex: 0 0 auto; margin-right: 8px; padding: 1px 7px; border-radius: 9px;
+  border: 1px solid rgba(63, 185, 80, 0.55); color: #7ee787; font-size: 11px; font-weight: 600;
+}
+.channel .now[hidden] { display: none; }.card.volume h2 { margin-bottom: 2px; }
 .mesospim-panel input[type="checkbox"] { width: 15px; height: 15px; margin-top: 0; margin-bottom: 0; }
 
 /* -- the channels: one block per channel, gathered by acquisition when several are shown */
@@ -297,13 +345,25 @@ p.positions.hint { padding: 8px 10px; }
 .tools > button.tool:disabled { opacity: 0.4; cursor: default; }
 .tools > button.tool:disabled:hover { border-color: var(--control-border); }
 .tools > button.tool svg { width: 14px; height: 14px; margin-right: 6px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-/* Live: green and quiet while the view follows the acquisition; lit, and
+/* Follow camera: green and quiet while the view follows the acquisition; lit, and
    asking to be pressed, once the operator has stepped away from it. */
-.tools > button.live .dot { width: 8px; height: 8px; margin-right: 7px; border-radius: 50%; background: var(--text-muted); }
-.tools > button.live.following { border-color: rgba(63, 185, 80, 0.55); color: #56d364; cursor: default; }
-.tools > button.live.following .dot { background: #3fb950; animation: mesospim-pulse 1.6s ease-in-out infinite; }
-.tools > button.live:not(.following) { background: var(--accent); border-color: var(--accent); color: #fff; }
-.tools > button.live:not(.following) .dot { background: #fff; }
+.tools > button.follow .dot { width: 8px; height: 8px; margin-right: 7px; border-radius: 50%; background: var(--text-muted); }
+.tools > button.follow.following { border-color: rgba(63, 185, 80, 0.55); color: #56d364; cursor: default; }
+.tools > button.follow.following .dot { background: #3fb950; animation: mesospim-pulse 1.6s ease-in-out infinite; }
+.tools > button.follow:not(.following) { background: var(--accent); border-color: var(--accent); color: #fff; }
+.tools > button.follow:not(.following) .dot { background: #fff; }
+/* The badge beside them: the mode the picture is in, and where the microscope is. */
+.tools > .status {
+  display: inline-flex; align-items: center; padding: 5px 12px;
+  background: var(--overlay-bg); backdrop-filter: blur(4px);
+  border: 1px solid var(--control-border); border-radius: 6px;
+  font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.tools > .status[hidden] { display: none; }
+.tools > .status .where { margin-left: 8px; font-weight: 400; color: var(--text-primary); }
+.tools > .status .where[hidden] { display: none; }
+.tools > .status.acquiring { border-color: #2a4f80; background: rgba(31, 58, 95, 0.85); color: #9cc7ff; }
+.tools > .status.preview { border-color: rgba(63, 185, 80, 0.55); background: rgba(22, 60, 32, 0.85); color: #7ee787; }
 @keyframes mesospim-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 
 /* Top right: how to move around, and the button that brings the panel back. */
@@ -398,6 +458,18 @@ p.positions.hint { padding: 8px 10px; }
 }
 .tile-outline .name[hidden] { display: none; }
 .tile-outline.picked .name { color: #9cc7ff; }
+
+/* The orientation aids over the flat view: a thin frame around everything shown, and the
+   outline of every tile. A tile still to be acquired is dashed, the one being acquired is
+   blue, a saved one is light grey. They lie under the boxes above and take no clicks. */
+.stage-overlay > .aid-outlines { position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 1; overflow: hidden; pointer-events: none; }
+.stage-overlay > .aid-outlines[hidden] { display: none; }
+.aid-outline { position: absolute; box-sizing: border-box; pointer-events: none; }
+.aid-outline[hidden] { display: none; }
+.aid-outline.whole { border: 1px solid rgba(110, 118, 129, 0.7); }
+.aid-outline.planned { border: 1px dashed rgba(139, 149, 163, 0.85); }
+.aid-outline.saved { border: 1px solid rgba(201, 209, 217, 0.55); }
+.aid-outline.acquiring { border: 2px solid var(--accent); }
 
 .bottom-bar {
   align-self: stretch;

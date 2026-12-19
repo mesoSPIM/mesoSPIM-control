@@ -445,6 +445,28 @@ in finer detail, or lower when another program needs the card. Keep
 ``gpu_memory_MB`` well below the memory the graphics card has, and leave room
 in the computer's memory for the camera and the file writer.
 
+The section also holds what the viewer needs for its preview, the picture it
+builds while mesoSPIM's Live is on (see :doc:`volume_viewer`, "A preview"):
+
+.. code-block:: python
+
+   volume_viewer = {
+       'preview': True,                           # False: the viewer ignores Live
+       'preview_folder': 'D:/mesoSPIM_previews',  # where previews are saved; there is no default
+       'preview_disk_limit_GB': 200,              # for all previews together
+   }
+
+* ``preview_folder`` must be set for a preview to be made. Each preview is
+  saved there in a folder of its own. Choose a fast local drive with room to
+  spare, and not the folder acquisitions are saved in. Without this entry
+  Preview is dimmed on the viewer's switch.
+* ``preview_disk_limit_GB`` is how much all previews together may take. Over
+  it, the oldest preview is removed. Left out, it is 200. The operator can
+  change the limit in the viewer's panel; that choice is kept in
+  ``settings.json`` in the preview folder and then counts, whatever this entry
+  says.
+* ``preview`` switches the preview off when it is ``False``. Left out, it is on.
+
 stages / zoom / ETL
 ~~~~~~~~~~~~~~~~~~~~
 

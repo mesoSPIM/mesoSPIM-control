@@ -5,8 +5,8 @@ Four kinds of request, kept deliberately plain:
 - ``/`` and the page's own files, from the built ``dist`` folder;
 - ``/data/<key>/...`` -- the files of a registered store, with byte ranges
   (sharded zarr v3 needs them) and revalidation by ETag;
-- ``/live/<name>/...`` -- a stack being acquired, served from memory as a
-  small zarr store (``live.py``);
+- ``/running/<name>/...`` -- a stack being acquired, served from memory as a
+  small zarr store (``running.py``);
 - ``/api/...`` -- the scene as JSON and the events since, long-polled by the
   page, and the short reports the page posts back: where the camera is, what
   was clicked, which acquisition was ticked on or off in the panel's list or
@@ -33,6 +33,10 @@ LONGEST_WAIT_S = 25.0
 # How many events are kept for a page to catch up on; one that falls further
 # behind reads everything it found missing again.
 EVENT_LOG = 512
+# The three modes of the window, as the panel's switch names them. In "preview" the
+# picture is built from the camera's frames while mesoSPIM's Live is on, in
+# "acquiring" it shows the run in progress, and in "saved" what is on disk.
+MODES = ("preview", "acquiring", "saved")
 
 
 class Scene:
@@ -51,8 +55,10 @@ class Scene:
     Where the live view should be looking (``follow``) is state too, but it
     moves with every plane, so it travels beside the scene rather than in it:
     a new plane then costs a few bytes, not the whole scene again. So does where
-    the microscope's camera looks (``stage``), which moves with the stage, and the
-    wish to unfold an entry of the list (View > Tile Overview).
+    the microscope's camera looks (``stage``), which moves with the stage, the
+    wish to unfold an entry of the list (View > Tile Overview), and the box and
+    outlines drawn in the picture to show where things are (``aids``), which move
+    with every plane of a run.
     """
 
     def __init__(self) -> None:
@@ -70,9 +76,11 @@ class Scene:
         self.notice: dict = {"text": "", "count": 0}
         # Where a live view should be looking, and how often that has moved.
         self.follow: dict = {"count": 0}
-        # Where the camera looks (``fov``: x and y in micrometres, or None), and which
-        # entry of the list the page is asked to unfold (``unfold``: name and count).
-        self.stage: dict = {"count": 0, "fov": None, "unfold": {"name": None, "count": 0}}
+        # Where the camera looks (``fov``: x and y in micrometres, with the depth z when
+        # it is known, or None), which entry of the list the page is asked to unfold
+        # (``unfold``: name and count), and the box and outlines drawn in the picture
+        # (``aids``, see Viewer.aids; None for none).
+        self.stage: dict = {"count": 0, "fov": None, "unfold": {"name": None, "count": 0}, "aids": None}
         self.sequence = 0
         self._events: deque[tuple[int, dict]] = deque(maxlen=EVENT_LOG)
 
@@ -135,6 +143,15 @@ class Scene:
             self.stage = {**self.stage, "fov": fov, "count": self.stage["count"] + 1}
             self._changed.notify_all()
 
+    def set_aids(self, aids: dict | None) -> None:
+        """The box and outlines drawn in the picture, or None for none. They travel with
+        the camera's place, beside the scene: a new plane then costs a few bytes."""
+        with self._changed:
+            if aids == self.stage["aids"]:
+                return
+            self.stage = {**self.stage, "aids": aids, "count": self.stage["count"] + 1}
+            self._changed.notify_all()
+
     def unfold(self, name: str) -> None:
         """Ask the page to select an entry of the list and unfold its map, once."""
         with self._changed:
@@ -194,7 +211,7 @@ class Stores:
     A store can be given a *guard*: a function that says, for a file of the
     store, whether the page may not have it yet. The live view uses it to keep
     a stack that is being written off the picture until all of it is on disk,
-    while the stack's preview is shown in its place (``live.py``).
+    while the stack's copy in memory is shown in its place (``running.py``).
     """
 
     def __init__(self) -> None:
@@ -456,8 +473,11 @@ class Handler(BaseHTTPRequestHandler):
         elif route == "/api/open":
             self.server.open_reported()
             self._send_json({"ok": True})
-        elif route == "/api/collect":
-            self.server.collect_reported(payload)
+        elif route == "/api/mode":
+            self.server.mode_reported(payload)
+            self._send_json({"ok": True})
+        elif route == "/api/preview":
+            self.server.preview_reported(payload)
             self._send_json({"ok": True})
         elif route == "/api/card":
             # The page names the graphics card it draws on, and is told how much of
@@ -505,9 +525,9 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._send_bytes(body, head=head)
             return
-        if route.startswith("/live/"):
-            pieces = route[len("/live/") :].split("/", 1)
-            source = self.server.live.get(pieces[0])
+        if route.startswith("/running/"):
+            pieces = route[len("/running/") :].split("/", 1)
+            source = self.server.running.get(pieces[0])
             body = source.read(pieces[1] if len(pieces) > 1 else "") if source is not None else None
             if body is None:
                 self._send_empty(HTTPStatus.NOT_FOUND)
@@ -685,12 +705,13 @@ class ViewServer(ThreadingHTTPServer):
         self.remove_listeners: list[Callable[[str], None]] = []
         self.show_listeners: list[Callable[[str, bool, bool], None]] = []
         self.open_listeners: list[Callable[[], None]] = []
-        self.collect_listeners: list[Callable[[bool], None]] = []
+        self.mode_listeners: list[Callable[[str], None]] = []
+        self.preview_listeners: list[Callable[[dict], None]] = []
         # Asked by the page with the name of the graphics card it draws on; answers
         # how much of that card's memory the page may fill (see memory.py).
         self.card_asked: Callable[[str], dict] | None = None
         # Stacks shown from memory while they are acquired, by the name in their address.
-        self.live: dict[str, object] = {}
+        self.running: dict[str, object] = {}
         # Small pictures of whole acquisitions, made in memory, by the name in their address.
         self.overviews: dict[str, object] = {}
         self.last_view: dict | None = None
@@ -743,12 +764,32 @@ class ViewServer(ThreadingHTTPServer):
         for listener in list(self.open_listeners):
             listener()
 
-    def collect_reported(self, payload: object) -> None:
-        """The operator switched Live on or off: whether runs the microscope acquires are collected."""
-        if not isinstance(payload, dict) or not isinstance(payload.get("on"), bool):
+    def mode_reported(self, payload: object) -> None:
+        """The operator chose a mode on the panel's switch: Preview, Acquiring or Saved."""
+        if not isinstance(payload, dict) or payload.get("mode") not in MODES:
             return
-        for listener in list(self.collect_listeners):
-            listener(payload["on"])
+        for listener in list(self.mode_listeners):
+            listener(payload["mode"])
+
+    def preview_reported(self, payload: object) -> None:
+        """The operator changed something in the panel's Preview boxes. Only what there
+        is to change is passed on: the three settings and the disk limit, each as a
+        number, and the name of a preview to look at (``select``) or to remove."""
+        if not isinstance(payload, dict):
+            return
+        settings = {
+            name: payload[name]
+            for name in ("keep_s", "plane_um", "detail", "disk_limit_GB")
+            if isinstance(payload.get(name), (int, float)) and not isinstance(payload.get(name), bool)
+        }
+        for name in ("select", "remove"):
+            # A preview is named by its folder, which is a time: nothing with a path in it.
+            if isinstance(payload.get(name), str) and plain_path(payload[name]) and "/" not in payload[name]:
+                settings[name] = payload[name]
+        if not settings:
+            return
+        for listener in list(self.preview_listeners):
+            listener(settings)
 
     def remove_reported(self, payload: object) -> None:
         if not isinstance(payload, dict) or not isinstance(payload.get("name"), str):

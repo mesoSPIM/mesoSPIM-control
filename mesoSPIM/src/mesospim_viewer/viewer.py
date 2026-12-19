@@ -30,8 +30,8 @@ from typing import Callable
 
 from .memory import ENGINE_GPU_MB, ENGINE_SYSTEM_MB, card_mb, system_mb
 from .omezarr import Channel, Store, read_store, sample_window
-from .server import ViewServer
-from .state import LAYOUTS, Layer, OverviewSource, Placement, Preview, engine_state, state_json, store_times
+from .server import MODES, ViewServer
+from .state import LAYOUTS, Layer, OverviewSource, Placement, Running, engine_state, state_json, store_times
 
 
 def _measure(layer: Layer, placement: Placement) -> None:
@@ -62,6 +62,32 @@ logger = logging.getLogger(__name__)
 # The page is told that a store with a time axis has room for at least this many time
 # points, and for twice as many as it holds (see Stores.make_room).
 ROOM_FOR_TIME_POINTS = 64
+
+
+def _span(value) -> list[float]:
+    low, high = value
+    return [float(low), float(high)]
+
+
+def _plain_aids(aids: dict | None) -> dict | None:
+    """The aids as the page is sent them: plain numbers and lists, and None when there
+    is nothing to draw. A tile or a plane without a place in x and y is left out."""
+    if not aids:
+        return None
+    plain: dict = {}
+    box = aids.get("box")
+    if box and all(axis in box for axis in ("x", "y", "z")):
+        plain["box"] = {axis: _span(box[axis]) for axis in ("x", "y", "z")}
+    tiles = []
+    for tile in aids.get("tiles") or ():
+        if "x" in tile and "y" in tile:
+            tiles.append({"x": _span(tile["x"]), "y": _span(tile["y"]), "state": str(tile.get("state", "saved"))})
+    if tiles:
+        plain["tiles"] = tiles
+    newest = aids.get("newest")
+    if newest and all(axis in newest for axis in ("x", "y", "z")):
+        plain["newest"] = {"x": _span(newest["x"]), "y": _span(newest["y"]), "z": float(newest["z"])}
+    return plain or None
 
 
 def _si_factor(unit: str) -> float:
@@ -131,7 +157,7 @@ class Viewer:
         self._revisions: dict[Path, int] = {}
         # For how many time points the page was told each store has room.
         self._room: dict[Path, int] = {}
-        self._previews = 0
+        self._running = 0
         self._layout = layout
         self._ui = {"transparent": transparent, "chrome": ui}
         if memory:
@@ -192,7 +218,7 @@ class Viewer:
         if server is not None:
             server.stopped = True
             # The stacks shown from memory are served from here; a stopped viewer shows nothing.
-            server.live.clear()
+            server.running.clear()
             server.shutdown()
             server.server_close()
 
@@ -449,103 +475,166 @@ class Viewer:
                 return False
             held.placements = kept
             held.outgoing = [entry for entry in held.outgoing if entry[0].store.path != wanted]
-            if not kept and not held.previews:
+            if not kept and not held.running:
                 del self._layers[layer]
             self._publish()
             return True
 
     # -- stacks shown from memory while they are acquired --------------------------
 
-    def add_preview(self, layer: str, source, channel: Channel, *, visible: bool = True) -> str:
-        """Show a stack that is being acquired, from memory, and return the preview's name.
+    def add_running(self, layer: str, source, channel: Channel, *, visible: bool = True, kind: str = "running") -> str:
+        """Show a stack that is being acquired, from memory, and return the running stack's name.
 
         ``source`` answers ``read(path)`` with the bytes of a small zarr store
-        (``live.PreviewStack``); it joins the layer's channel called
+        (``running.RunningStack``); it joins the layer's channel called
         ``channel.label`` as one more source. Planes are announced with
-        :meth:`preview_landed` as they arrive.
+        :meth:`running_landed` as they arrive.
+
+        The image data of a preview is shown the same way (``preview.Reading``), with
+        ``kind="preview"``: its name then begins with ``preview-``, by which the page
+        knows that its blocks may be written again (:meth:`running_changed`).
         """
         self.start()
         assert self._server is not None
         with self._lock:
-            self._previews += 1
-            name = f"live-{self._previews}"
-            self._server.live[name] = source
+            self._running += 1
+            name = f"{kind}-{self._running}"
+            self._server.running[name] = source
             held = self._layers.get(layer)
             if held is None:
                 held = self._layers[layer] = Layer(name=layer, visible=visible)
-            stack = getattr(source, "stack", None)
-            held.previews.append(
-                Preview(
+            # A running stack says these of the stack it holds; a preview of itself.
+            about = getattr(source, "stack", None) or source
+            held.running.append(
+                Running(
                     id=name,
-                    url=f"{self._server.url}live/{name}/|zarr2:",
+                    url=f"{self._server.url}running/{name}/|zarr2:",
                     channel=channel,
-                    index=getattr(stack, "channel_index", 0),
-                    voxel_um=getattr(stack, "voxel_um", None),
-                    times=int(getattr(stack, "time_point", 0)) + 1,
+                    index=getattr(about, "channel_index", 0),
+                    voxel_um=getattr(about, "voxel_um", None),
+                    times=int(getattr(about, "time_point", 0)) + 1,
                 )
             )
             self._publish()
         return name
 
-    def preview_landed(self, name: str, files: list[str]) -> None:
-        """Say that planes of a preview have arrived (their chunk files inside its store)."""
+    def running_landed(self, name: str, files: list[str]) -> None:
+        """Say that planes of a running stack have arrived (their chunk files inside its store)."""
         if self._server is not None and files:
-            self._server.scene.emit({"type": "landed", "store": f"live/{name}", "files": list(files)})
+            self._server.scene.emit({"type": "landed", "store": f"running/{name}", "files": list(files)})
 
-    def retire_preview(self, name: str) -> None:
-        """Say that the stack a preview shows is on disk now: the page takes the
-        preview off as soon as the tile's own picture is up. :meth:`remove_preview`
+    def running_changed(self, name: str, files: list[str]) -> None:
+        """Say that blocks of a store shown from memory were written again (their chunk
+        files inside the store), or are gone. The page reads exactly those once more,
+        and keeps showing what it has of each until the new one is there, so nothing
+        goes blank in between. This is how a preview is kept up to date."""
+        if files and self._server is not None:
+            self._server.scene.emit({"type": "changed", "store": f"running/{name}", "files": list(files)})
+
+    def retire_running(self, name: str) -> None:
+        """Say that the stack a running stack holds is on disk now: the page takes the
+        running stack off as soon as the tile's own picture is up. :meth:`remove_running`
         still has to follow, to let its memory go."""
         with self._lock:
             for held in self._layers.values():
-                for at, preview in enumerate(held.previews):
-                    if preview.id == name and not preview.retiring:
-                        held.previews[at] = replace(preview, retiring=True)
+                for at, running in enumerate(held.running):
+                    if running.id == name and not running.retiring:
+                        held.running[at] = replace(running, retiring=True)
                         self._publish()
                         return
 
-    def remove_preview(self, name: str) -> bool:
+    def remove_running(self, name: str) -> bool:
         with self._lock:
             found = False
             for layer_name, held in list(self._layers.items()):
-                kept = [preview for preview in held.previews if preview.id != name]
-                if len(kept) != len(held.previews):
-                    held.previews = kept
+                kept = [running for running in held.running if running.id != name]
+                if len(kept) != len(held.running):
+                    held.running = kept
                     found = True
                     if not held.placements and not kept:
                         del self._layers[layer_name]
             if found:
                 self._publish()
             if self._server is not None:
-                self._server.live.pop(name, None)
+                self._server.running.pop(name, None)
             return found
 
-    def look_at_newest(self, *, preview: str | None = None, chunk: list[int] | None = None, **axes: float) -> None:
+    def look_at_newest(
+        self,
+        *,
+        running: str | None = None,
+        chunk: list[int] | None = None,
+        progress: dict | None = None,
+        **axes: float,
+    ) -> None:
         """Where the newest data of a running acquisition is, by axis name in micrometres
         (the time point for ``t``). A page that follows the acquisition goes there;
         one the operator has moved stays where it is. Without axes: nothing is running.
 
-        ``preview`` and ``chunk`` name the chunk of a preview that holds that plane
-        (its place in the preview's grid of chunks, as x, y, z, c, t): the page
+        ``running`` and ``chunk`` name the chunk of a running stack that holds that plane
+        (its place in the running stack's grid of chunks, as x, y, z, c, t): the page
         loads it first and steps once it can be drawn, so following never shows
         an empty picture between two planes.
+
+        ``progress`` says how far the run has got, for the page to say in words: any of
+        ``tile`` (its name, such as "Tile 2"), ``tiles`` (how many there are), ``plane``
+        (the number of the newest plane, counted from one) and ``planes``.
         """
         self.start()
         assert self._server is not None
         where: dict | None = dict(axes) or None
-        if where is not None and preview and chunk is not None:
-            where["await"] = {"store": f"live/{preview}", "chunk": list(chunk)}
+        if where is not None and progress:
+            where["progress"] = dict(progress)
+        if where is not None and running and chunk is not None:
+            where["await"] = {"store": f"running/{running}", "chunk": list(chunk)}
         self._server.scene.look_at_newest(where)
 
     def stage(self, fov: dict | None) -> None:
         """Where the microscope's camera looks now: ``{"x": [low, high], "y": [low, high]}``
         in micrometres, the coordinates the acquisitions' positions are given in, or None.
-        The page draws it on the maps of the list as a dashed box named "FOV"."""
+        The page draws it on the maps of the list as a dashed box named "FOV".
+
+        ``fov`` may also say how deep the camera looks, as ``"z"``: one number in
+        micrometres, the depth of the plane that is in focus. The maps are flat and do
+        not use it; it is passed on for what is drawn in the picture itself.
+
+        It may also give the stage ``"position"`` as the operator reads it in mesoSPIM:
+        three numbers in micrometres, for x, y and z. In Preview the page says them
+        beside the mode's name."""
         self.start()
         assert self._server is not None
         if fov is not None:
+            depth = fov.get("z")
+            position = fov.get("position")
             fov = {axis: [float(fov[axis][0]), float(fov[axis][1])] for axis in ("x", "y")}
+            if depth is not None:
+                fov["z"] = float(depth)
+            if position is not None and len(position) == 3:
+                fov["position"] = [float(value) for value in position]
         self._server.scene.move_stage(fov)
+
+    def aids(self, aids: dict | None) -> None:
+        """The orientation aids: a box and outlines drawn in the picture, in the same
+        space as the data, so that they turn and zoom with it. They show the operator
+        where things are. None, or a dictionary with nothing in it, draws none.
+
+        Everything is in micrometres, in the coordinates the acquisitions' positions
+        are given in:
+
+        - ``"box"``: the box around the whole, as ``{"x": [low, high], "y": [low, high],
+          "z": [low, high]}``;
+        - ``"tiles"``: one outline for each tile, drawn on the floor of the box (its
+          deepest plane). Each is ``{"x": [low, high], "y": [low, high], "state": ...}``,
+          where the state is ``"planned"`` for a tile that is still to be acquired,
+          ``"acquiring"`` for the one the microscope is working on, or ``"saved"``;
+        - ``"newest"``: the outline of the newest plane of a run, at its own depth, as
+          ``{"x": [low, high], "y": [low, high], "z": depth}``.
+
+        The page keeps them up to date in place. Nothing of the picture is loaded
+        again when they change."""
+        self.start()
+        assert self._server is not None
+        self._server.scene.set_aids(_plain_aids(aids))
 
     def unfold(self, name: str) -> None:
         """Select an entry of the panel's list and unfold its map, as a click on its arrow does."""
@@ -677,8 +766,8 @@ class Viewer:
         """Fill the panel's list of acquisitions, shown or not.
 
         Each entry is a dictionary with a ``name`` and what the panel says about
-        it: ``shown``, ``live`` (the microscope is writing it), ``tiles``,
-        ``removable`` and a ``note`` such as how far the running stack has got.
+        it: ``shown``, ``live`` (the microscope is acquiring it), ``tiles``,
+        ``removable`` and a ``note`` such as which tile the microscope is on.
         An empty list hides the list.
         """
         self.start()
@@ -700,18 +789,61 @@ class Viewer:
         self._server.open_listeners.append(listener)
         self._server.scene.dress(openable=True)
 
-    def on_collect(self, listener: Callable[[bool], None]) -> None:
-        """Hear the operator switch Live on or off: ``listener(on)``. The panel shows the
-        switch only once something listens."""
+    def on_mode(self, listener: Callable[[str], None]) -> None:
+        """Hear the operator choose a mode on the panel's switch: ``listener(mode)``,
+        with ``"preview"``, ``"acquiring"`` or ``"saved"``."""
         self.start()
         assert self._server is not None
-        self._server.collect_listeners.append(listener)
+        self._server.mode_listeners.append(listener)
 
-    def collecting(self, on: bool) -> None:
-        """Say whether runs the microscope acquires are collected: the Live switch shows it."""
+    def modes(self, mode: str, *, microscope: str | None = None, available=("saved",)) -> None:
+        """Say which mode the window is in, for the switch at the top of the panel.
+
+        The window has three modes. ``"preview"`` is the picture built from the camera's
+        frames while mesoSPIM's Live is on, ``"acquiring"`` is the run in progress, and
+        ``"saved"`` is what is on disk.
+
+        ``mode`` is the one on screen. ``microscope`` is the one the microscope itself
+        is in, which carries a small green dot on the switch; it differs from ``mode``
+        when the operator has chosen another by hand. ``available`` names the modes
+        that can be chosen now: the others are shown dimmed. The panel shows the switch
+        only once this has been called.
+        """
+        if mode not in MODES or (microscope is not None and microscope not in MODES):
+            raise ValueError(f"a mode must be one of {MODES}")
         self.start()
         assert self._server is not None
-        self._server.scene.dress(collecting=on)
+        self._server.scene.dress(
+            modes={"mode": mode, "microscope": microscope, "available": [one for one in MODES if one in available]}
+        )
+
+    def preview(self, about: dict | None) -> None:
+        """Say what the panel's Preview box shows, or None when no preview can be made.
+
+        ``about`` holds the settings as they stand: ``keep_s`` ("Keep a frame every",
+        in seconds), ``plane_um`` ("Keep a plane every", in micrometres) and ``detail``
+        (one pixel of the camera in this many). It may also name the laser that is on
+        the camera now (``on_camera``), which the panel marks among the channels with
+        the word "now", and say whether Live is on (``live``).
+        """
+        self.start()
+        assert self._server is not None
+        self._server.scene.dress(preview=dict(about) if about else None)
+
+    def no_preview(self, why: str | None) -> None:
+        """Say why no preview can be made, as a sentence: the panel's switch says it
+        when the dimmed Preview button is pointed at. None when one can be made."""
+        self.start()
+        assert self._server is not None
+        self._server.scene.dress(preview_off=str(why) if why else None)
+
+    def on_preview(self, listener: Callable[[dict], None]) -> None:
+        """Hear the operator change a setting in the panel's Preview box:
+        ``listener(settings)``, with the settings that changed by name (``keep_s``,
+        ``plane_um``, ``detail``)."""
+        self.start()
+        assert self._server is not None
+        self._server.preview_listeners.append(listener)
 
     def on_remove(self, listener: Callable[[str], None]) -> None:
         """Hear the operator ask to take an acquisition off the view, by its layer name.

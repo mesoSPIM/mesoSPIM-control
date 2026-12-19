@@ -449,7 +449,7 @@ def test_the_tiles_of_a_run_the_microscope_feeds_are_left_alone_until_it_writes_
     library.clock.tick()
     library.poll()
     assert any(str(waiting.path.resolve()) in path for path in listed), "watched from the moment it is written"
-    assert status(library.viewer.url + "data/0/" + held[0]) == 404, "and its new stack is held back for its preview"
+    assert status(library.viewer.url + "data/0/" + held[0]) == 404, "and its new stack is held back for its running stack"
 
 
 def test_a_look_that_takes_long_lets_the_microscope_and_the_operator_in_between_tiles(viewers, tmp_path, monkeypatch):
@@ -539,28 +539,45 @@ def test_the_offered_list_says_what_the_panel_needs_about_each_acquisition(libra
     tile = Slabs(an_acquisition(tmp_path, "run_b") / TILE.format(0))
     library.watch(tmp_path)
     view = library.viewer
-    keys = ("name", "shown", "live", "paused", "removable", "tiles", "note", "empty")
+    keys = ("name", "shown", "live", "removable", "tiles", "note", "empty")
     about = lambda name: {key: offered(view)[name][key] for key in keys}  # positions and channels: tested below
     assert list(offered(view)) == ["run_b", "run_a"]
     assert about("run_b") == {
-        "name": "run_b", "shown": True, "live": False, "paused": False, "removable": True, "tiles": 1, "note": "", "empty": True,
+        "name": "run_b", "shown": True, "live": False, "removable": True, "tiles": 1, "note": "", "empty": True,
     }
     assert about("run_a") == {
-        "name": "run_a", "shown": False, "live": False, "paused": False, "removable": True, "tiles": None, "note": "",
+        "name": "run_a", "shown": False, "live": False, "removable": True, "tiles": None, "note": "",
         "empty": False,
     }
     tile.write(0)
     library.clock.tick(DOZING_S)
     library.poll()
     assert about("run_b") == {
-        "name": "run_b", "shown": True, "live": True, "paused": False, "removable": True, "tiles": 1, "note": "", "empty": False,
+        "name": "run_b", "shown": True, "live": True, "removable": True, "tiles": 1, "note": "", "empty": False,
     }
+    # A run whose files are seen to grow is being acquired: the window is in Acquiring,
+    # which lists that run alone. The older one is listed in Saved.
+    assert list(offered(view)) == ["run_b"]
+    library.choose("saved")
+    assert list(offered(view)) == ["run_a"]
     library.show("run_a")
     assert offered(view)["run_a"]["shown"] is True and offered(view)["run_a"]["tiles"] == 2
     assert offered(view)["run_a"]["live"] is False, "it was whole when it was first looked at"
+    # Nobody tells this window when the run is over: it can only see files land, and
+    # only of what is on the picture. While the operator looks at Saved, the run is
+    # taken to go on.
     library.clock.tick(LIVE_S + 1)
     library.poll()
+    assert list(offered(view)) == ["run_a"] and library.microscope == "acquiring"
+    # Back in Acquiring the run is watched again. Nothing lands any more: it is over,
+    # and the window goes to Saved, which now lists it as well.
+    library.choose("acquiring")
+    assert list(offered(view)) == ["run_b"] and offered(view)["run_b"]["live"] is True
+    library.clock.tick(LIVE_S + 1)
+    library.poll()
+    assert library.mode == "saved" and list(offered(view)) == ["run_b", "run_a"]
     assert offered(view)["run_b"]["live"] is False, "nothing has landed for a while"
+    assert library.shown == ["run_b", "run_a"], "what the operator ticked in Saved is back beside it"
 
 
 def test_a_run_saved_as_one_store_per_channel_counts_its_tiles_by_place(library, tmp_path):

@@ -8165,16 +8165,16 @@ function registerNested(f, ...watchables) {
   let context = new RefCounted();
   let result = f(context, ...values);
   const handleChange = debounce_default(() => {
-    let changed = false;
+    let changed2 = false;
     for (let i = 0; i < count; ++i) {
       const watchable = watchables[i];
       const value = watchable.value;
       if (values[i] !== value) {
         values[i] = value;
-        changed = true;
+        changed2 = true;
       }
     }
-    if (!changed) return;
+    if (!changed2) return;
     context.dispose();
     context = new RefCounted();
     result = f(context, ...values);
@@ -10143,6 +10143,29 @@ function readAgain(manager, chunk) {
   }
   manager.updateChunkState(chunk, ChunkState.QUEUED);
 }
+function readAgainKeeping(manager, chunk) {
+  switch (chunk.state) {
+    case ChunkState.QUEUED:
+      return;
+    // not read yet: it will be read as it is now
+    case ChunkState.DOWNLOADING: {
+      const controller = chunk.downloadAbortController;
+      chunk.downloadAbortController = void 0;
+      controller == null ? void 0 : controller.abort(new DOMException("chunk download cancelled", "AbortError"));
+      break;
+    }
+    case ChunkState.SYSTEM_MEMORY_WORKER:
+      chunk.freeSystemMemory();
+      break;
+    case ChunkState.SYSTEM_MEMORY:
+    case ChunkState.GPU_MEMORY:
+      chunk.staleFrontendCopy = true;
+      break;
+    default:
+      return;
+  }
+  manager.updateChunkState(chunk, ChunkState.QUEUED);
+}
 function hold(chunkManager) {
   if (chunkManager.mesospimWanted) return;
   chunkManager.mesospimWanted = true;
@@ -10155,7 +10178,7 @@ function hold(chunkManager) {
     }
   });
 }
-var LANDED_RPC_ID, WANT_RPC_ID, starting, stockDownload, wanted;
+var LANDED_RPC_ID, WANT_RPC_ID, starting, stockDownload, CHANGED_RPC_ID, wanted;
 var init_worker_landed = __esm({
   "src/engine/worker_landed.js"() {
     init_base();
@@ -10202,6 +10225,26 @@ var init_worker_landed = __esm({
         if (chunk.fileKey === void 0 || !named(chunk.fileKey)) continue;
         if (!chunk.absent && chunk.state !== ChunkState.DOWNLOADING) continue;
         readAgain(manager, chunk);
+        any3 = true;
+      }
+      if (any3) manager.scheduleUpdate();
+    });
+    CHANGED_RPC_ID = "mesospim.changed";
+    registerRPC(CHANGED_RPC_ID, function changed(x) {
+      const source = this.get(x.source);
+      if (source === void 0 || source.chunks === void 0) return;
+      const prefix = x.prefix ?? "";
+      const listed = x.files ? new Set(x.files) : null;
+      const named = (file) => {
+        if (typeof file !== "string") return false;
+        const at2 = file.indexOf(prefix);
+        return at2 !== -1 && (listed === null || listed.has(file.slice(at2 + prefix.length)));
+      };
+      const manager = source.chunkManager.queueManager;
+      let any3 = false;
+      for (const chunk of Array.from(source.chunks.values())) {
+        if (chunk.fileKey === void 0 || !named(chunk.fileKey)) continue;
+        readAgainKeeping(manager, chunk);
         any3 = true;
       }
       if (any3) manager.scheduleUpdate();
@@ -15737,15 +15780,15 @@ var DisjointUint64Sets = class {
    */
   deleteSet(x) {
     const { map: map2 } = this;
-    let changed = false;
+    let changed2 = false;
     for (const y of this.setElements(x)) {
       map2.delete(y);
-      changed = true;
+      changed2 = true;
     }
-    if (changed) {
+    if (changed2) {
       ++this.generation;
     }
-    return changed;
+    return changed2;
   }
   *setElements(a) {
     const entry = this.map.get(a);
@@ -16540,11 +16583,11 @@ var Uint64Set = class extends SharedObjectCounterpart {
     }
   }
   add_(x) {
-    let changed = false;
+    let changed2 = false;
     for (const v of x) {
-      changed = this.hashTable.add(v) || changed;
+      changed2 = this.hashTable.add(v) || changed2;
     }
-    return changed;
+    return changed2;
   }
   add(x) {
     const tmp = typeof x === "bigint" ? [x] : x;
@@ -16566,11 +16609,11 @@ var Uint64Set = class extends SharedObjectCounterpart {
     return this.hashTable.keys();
   }
   delete_(x) {
-    let changed = false;
+    let changed2 = false;
     for (const v of x) {
-      changed = this.hashTable.delete(v) || changed;
+      changed2 = this.hashTable.delete(v) || changed2;
     }
-    return changed;
+    return changed2;
   }
   delete(x) {
     const tmp = typeof x === "bigint" ? [x] : x;

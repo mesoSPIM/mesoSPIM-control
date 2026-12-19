@@ -18,8 +18,20 @@ operator opened from disk -- and for each whether it is shown. It keeps a
   changed -- a time point appended -- is read again on its own;
 - the stack being acquired right now is shown from memory, plane by plane, when
   the microscope feeds its frames in (:meth:`Library.begin_stack`,
-  :meth:`Library.add_plane`; see ``live.py``), and the tile on disk takes its
+  :meth:`Library.add_plane`; see ``running.py``), and the tile on disk takes its
   place once that stack is complete.
+
+The window is always in one of three **modes**, named on the switch at the top
+of the panel. *Acquiring* holds the run in progress and nothing else. *Saved*
+holds everything on disk: the runs that are over and the datasets the operator
+opened. (*Preview*, the picture built from the camera while mesoSPIM's Live is
+on, is not built yet.) The window goes to Acquiring when a run starts and to
+Saved when it ends, and the operator can choose a mode by hand. There is one
+list of acquisitions all the same: a mode only decides which of them are listed
+and drawn. One that is drawn but belongs to another mode is taken off the
+picture and remembered (it is *parked*), and put back when the window returns
+to its mode. A run that is parked is still followed, so it is complete when the
+operator comes back to it.
 
 Everything works on plain paths and a viewer, so it is tested without Qt; the
 window in ``window.py`` drives :meth:`Library.poll` from a timer.
@@ -40,8 +52,10 @@ from typing import Callable
 
 from . import filestack
 from .landing import Landing, Progress, newest_change
-from .live import Held, PreviewStack, Stack
+from .running import Held, RunningStack, Stack
 from .omezarr import Channel, NotAStore, NotSupported, Store, read_levels, read_store
+from .preview import Changes, Preview, Previews, Reading
+from .server import MODES
 from .viewer import Viewer
 
 logger = logging.getLogger(__name__)
@@ -96,8 +110,8 @@ LIVE_S = 20.0
 # A finished stack is given to the page from disk once all of it is there and
 # nothing has landed for this long...
 SETTLE_S = 2.0
-# ...and the page then takes its preview off once the tile's own picture is up.
-# This long after, the preview's memory is let go whatever the page did.
+# ...and the page then takes its copy in memory off once the tile's own picture is up.
+# This long after, the running stack's memory is let go whatever the page did.
 HAND_OVER_S = 15.0
 # A stack that never completes on disk (the run was stopped) is handed over anyway.
 GIVE_UP_S = 90.0
@@ -105,14 +119,17 @@ GIVE_UP_S = 90.0
 # over with files still missing, its tile is looked at every second, so that a file
 # that does land late is on the picture within a second or so.
 LATE_FILES_S = 120.0
-# The preview takes in at most this many planes a second.
+# The running stack takes in at most this many planes a second.
 PLANES_PER_S = 4.0
-# Previews of finished stacks stay in memory up to this much; the oldest go first.
-PREVIEW_BYTES = 1 << 30
+# The copies in memory of finished stacks stay up to this much; the oldest go first.
+RUNNING_BYTES = 1 << 30
 
 # The entry at the top of the list that draws the acquisition table: the tiles planned,
 # before any of them is acquired (Library.plan). It holds no image data.
 TABLE = "Acquisition table"
+# The layer the image data of a preview is shown in. No acquisition is listed under this name.
+PREVIEW = "Preview"
+
 
 # The time index mesoSPIM writes into file names while running a time lapse:
 # 'Sample.ome.zarr' becomes 'Sample.ome_Time003.zarr'.
@@ -255,7 +272,7 @@ class Tile:
     woken_at: float = -1e9
     listed_at: float = 0.0  # when all of its folders were last listed
     # Stacks of this store, as (time point, channel), that are shown from their
-    # preview: their files are kept back from the page until the stack is whole.
+    # copy in memory: their files are kept back from the page until the stack is whole.
     held: set[tuple[int, int]] = field(default_factory=set)
     # A stack in a TIFF, raw or HDF5 file: all of it is there, and nothing lands in it.
     in_a_file: bool = False
@@ -323,12 +340,25 @@ class Dataset:
     shown: bool = False
     by_hand: bool = False  # shown because the operator asked, not because it is the newest
     hidden: bool = False  # the operator ticked it off: it is not shown again unasked
+    # Taken off the picture only because the window is in another mode, and put back
+    # when the window returns to its mode: None when it is not, otherwise what
+    # ``by_hand`` was when it was taken off.
+    parked: bool | None = None
+    # Until when it counts as being acquired without anybody seeing it grow. A run that
+    # is followed from its files alone cannot be watched while it is parked: it is taken
+    # to go on for as long as it is parked, and for a short while after it is back.
+    live_until: float = -1e9
     started: float = 0.0
     tiles: dict[Path, Tile] = field(default_factory=dict)
-    previews: list[Held] = field(default_factory=list)
+    held: list[Held] = field(default_factory=list)
     running: Stack | None = None  # the stack the microscope is acquiring into it now
     in_run: bool = False  # the microscope is running it: between its stacks too
     over: bool = False  # the microscope said its run is finished
+    # Of the run going on: for each tile, its newest time point and the channels whose
+    # stack the microscope has finished there. It is kept here, apart from ``held``,
+    # because a finished stack's copy in memory is let go once the tile on disk has
+    # taken its place, and the tile is acquired all the same.
+    finished: dict[str, tuple[int, set[str]]] = field(default_factory=dict)
     # For a run not saved in a form the viewer reads (path None): the name the microscope
     # gave it (Stack.acquisition). Its stacks find it by this, not by ``name``, which may
     # have been numbered ('Liver (2)') to keep it apart from an entry of the same name.
@@ -408,6 +438,9 @@ class Library:
         self._to_open_from_files: list[tuple[float, Dataset]] = []
         self._plane_at = -1e9
         self._offered: list[dict] | None = None
+        # Where the newest plane of the run lies, for its outline in the picture
+        # (x and y from low to high, z its depth, in micrometres), or None.
+        self._newest: dict | None = None
         # The acquisition table, as the microscope last said (plan): its tiles' places,
         # the tiles of the rows selected in it, and its channels.
         self._plan: tuple = ((), (), ())
@@ -415,27 +448,370 @@ class Library:
         self._resolved: dict[Path, Path] = {}
         # Acquisitions of the watched folder the operator took off the list: not listed again.
         self._dismissed: set[Path] = set()
-        # Live: whether runs the microscope acquires are collected, the switch in the panel.
-        self.collecting = True
+        # The mode the window is in ("preview", "acquiring" or "saved"), and the one the
+        # microscope itself is in: "acquiring" while a run goes on, "preview" while
+        # mesoSPIM's Live is on and after it has stopped, until a run starts, and "saved"
+        # otherwise. They differ when the operator has chosen a mode by hand on the
+        # panel's switch.
+        self.mode = "saved"
+        self.microscope = "saved"
+        # The preview. ``previews`` makes them (preview.Previews) and belongs to whoever
+        # listens to the microscope; None until it is given (use_previews), and Preview
+        # cannot be chosen until then. ``_previewing`` says that Live is on or was on
+        # last, with no run since, and ``_preview_live`` that it is on now.
+        self.previews: Previews | None = None
+        self._previewing = False
+        self._preview_live = False
+        # The stores of the preview that are on the picture: for each laser's kept
+        # frames ("kept") and current frame ("now"), the name the page reads the store
+        # under and the size the store had when it was given that name.
+        self._preview_on: dict[tuple[str, str], tuple[str, int]] = {}
+        self._preview_shown: Preview | None = None
+        # Stores given to the page anew because they grew: the earlier names, each with
+        # the time after which the server forgets it.
+        self._preview_outgoing: list[tuple[float, str]] = []
+        self._preview_fit = False  # a new preview has begun: its first picture is fitted
+        self._preview_said: dict | None = None
+        self._preview_told = 0  # up to which of the previews' own messages the operator was told
+        # Where the camera looks now, as the microscope last said (camera): x and y from
+        # low to high and the depth z, in micrometres.
+        self._camera: dict | None = None
         # poll() runs on a timer, the rest on the page's or the microscope's request.
         self._lock = threading.RLock()
         viewer.on_show(self.show)
         viewer.on_remove(self.remove)
-        viewer.on_collect(self.collect)
-        viewer.collecting(True)
+        viewer.on_mode(self.choose)
+        viewer.modes(self.mode, microscope=self.microscope)
 
-    def collect(self, on: bool) -> None:
-        """Live, switched on or off. Off, nothing the microscope acquires comes in: a run that
-        starts is not listed, and one being shown is paused where it is, its new planes and
-        files left out. On again, it goes on from what the microscope does next."""
-        with self._lock:
-            self.collecting = bool(on)
-            self.viewer.collecting(self.collecting)
-            if self.collecting:
-                self.poll()
-            else:
-                self._offer()
+    # -- the three modes ---------------------------------------------------------------
+
+    def choose(self, mode: str) -> None:
+        """The operator chose a mode on the panel's switch.
+
+        Saved can be chosen at any time. Acquiring can be chosen while a run goes on;
+        otherwise there is nothing for it to show, and the choice is passed over.
+        Preview can be chosen whenever no run goes on, once the window has been given
+        what makes previews (use_previews). The mode stays as chosen until the
+        microscope starts something new or finishes a run. A run that goes on is
+        followed all the while, whichever mode is on screen.
+        """
+        with self._in_turn():
+            if self._closed or mode not in MODES or mode == self.mode:
+                return
+            now = self.clock()
+            if mode not in self._available(self._run_goes_on(now)):
+                return
+            self.mode = mode
+            self._offer()
+            self._outline()
+            self._point(now)
+
+    def _run_goes_on(self, now: float) -> bool:
+        return any(self._is_live(dataset, now) for dataset in self.datasets)
+
+    def _available(self, going: bool) -> tuple[str, ...]:
+        """The modes that can be chosen now. Preview and Acquiring never at the same
+        time: the microscope does one or the other."""
+        if going:
+            return ("acquiring", "saved")
+        return ("preview", "saved") if self.previews is not None else ("saved",)
+
+    def _belongs(self, dataset: Dataset, now: float) -> bool:
+        """Whether an acquisition is part of the mode the window is in: the run in
+        progress in Acquiring, everything else in Saved. Preview holds no acquisition."""
+        if self.mode == "preview":
+            return False
+        return self._is_live(dataset, now) == (self.mode == "acquiring")
+
+    def _settle_mode(self, now: float) -> None:
+        """Bring the mode in line with what the microscope does, and the picture in line
+        with the mode.
+
+        When a run starts the window goes to Acquiring, and when it ends to Saved,
+        whatever the operator had chosen before. When Live is pressed it goes to
+        Preview (begin_preview), and stays there after Live has stopped. In between,
+        the operator's choice stands.
+        """
+        going = self._run_goes_on(now)
+        if going:
+            self._previewing = False  # a run has started: the microscope has left Preview
+        microscope = "acquiring" if going else ("preview" if self._previewing else "saved")
+        if microscope != self.microscope:
+            self.microscope = microscope
+            self.mode = microscope
+        if self.mode == "preview" and going:
+            self.mode = "acquiring"
+        # Said before the picture is changed: the page notes where the view is while the
+        # old picture is still up, and goes back there once the new one is.
+        self.viewer.modes(self.mode, microscope=self.microscope, available=self._available(going))
+        if self.mode != "preview":
+            self._take_preview_off()
+        # First what leaves the picture, then what comes back to it.
+        for dataset in self.datasets:
+            if dataset.shown and not self._belongs(dataset, now):
+                # Off the picture for as long as the window is in another mode.
+                seen_growing = dataset.running is None and not dataset.in_run and self._is_live(dataset, now)
+                by_hand = dataset.by_hand
+                self._take_off(dataset)
+                dataset.parked = by_hand
+                if seen_growing:
+                    dataset.live_until = float("inf")
+        for dataset in self.datasets:
+            if dataset.parked is not None and self._belongs(dataset, now):
+                by_hand, dataset.parked = dataset.parked, None
+                if dataset.live_until == float("inf"):
+                    dataset.live_until = now + LIVE_S
+                if dataset.shown or dataset.hidden:
+                    continue
+                if not by_hand:
+                    # It was shown for being the newest, and only one is. If a newer one
+                    # is on the picture for that reason by now (the run that has just
+                    # ended), this one stays off; otherwise it takes the older one's place.
+                    others = [
+                        other for other in self.datasets
+                        if other is not dataset and other.shown and not other.by_hand and self._belongs(other, now)
+                    ]
+                    if any(other.started > dataset.started for other in others):
+                        continue
+                    for other in others:
+                        self._take_off(other)
+                dataset.shown = True
+                dataset.by_hand = by_hand
+                self._look(dataset, now)
+                self._put_running_stacks_on(dataset)
+        if self.mode == "preview":
+            self._put_preview_on()
+
+    # -- the preview: what the camera sees while Live is on ------------------------------
+
+    def use_previews(self, previews: Previews | None) -> None:
+        """Give the library what makes previews (``preview.Previews``). It belongs to
+        whoever listens to the microscope and outlives this window. From now on the
+        Preview mode can be chosen on the panel's switch, and the settings of its
+        Preview box are passed on to ``previews``."""
+        with self._in_turn():
+            if self._closed or previews is None or previews is self.previews:
+                return
+            first = self.previews is None
+            self.previews = previews
+            if first:
+                self.viewer.on_preview(self.set_preview)
+            self._say_preview()
+            self._offer()
+
+    def set_preview(self, settings: dict) -> None:
+        """The operator changed something in the panel's Preview boxes.
+
+        A setting of a preview (``keep_s``, ``plane_um``, ``detail``; see
+        ``preview.Settings``); the limit for all previews on disk (``disk_limit_GB``);
+        a preview of the list to look at (``select``, by its name); or an earlier
+        preview to remove from disk (``remove``)."""
+        with self._in_turn():
+            if self._closed or self.previews is None:
+                return
+            previews = self.previews
+            previews.set(**settings)
+            limit = settings.get("disk_limit_GB")
+            if isinstance(limit, (int, float)) and not isinstance(limit, bool) and limit > 0:
+                previews.set_limit(limit)
+            before = previews.shown
+            if isinstance(settings.get("remove"), str):
+                previews.remove(settings["remove"])
+            if isinstance(settings.get("select"), str):
+                previews.select(settings["select"])
+            if previews.shown is not before:
+                # Another preview is looked at: it takes the other's place on the picture,
+                # and the view goes to all of it.
+                self._take_preview_off()
+                self._preview_shown = None
+                self._preview_fit = True
+                if self.mode == "preview":
+                    self._put_preview_on()
+                    self._outline()
+                    self._point(self.clock())
+            self._say_preview()
+
+    def _say_preview(self) -> None:
+        """Tell the panel what its Preview boxes show: the settings as they stand, the
+        laser that is on the camera, whether Live is on, the list of previews, and how
+        much they take on disk. Anything the previews have to tell the operator (that
+        they cannot be saved, say) is put on the picture."""
+        previews = self.previews
+        if previews is None:
+            return
+        count, sentence = previews.said
+        if count != self._preview_told:
+            self._preview_told = count
+            self.viewer.say(sentence)
+        settings = previews.settings
+        current = previews.current
+        listed = previews.listing()
+        for one in listed:
+            # To the megabyte, which is as fine as the panel says it.
+            one["bytes"] = int(round(one["bytes"], -6))
+        said = {
+            "keep_s": settings.keep_s,
+            "plane_um": settings.plane_um,
+            "detail": settings.detail,
+            "live": self._preview_live,
+            "on_camera": current.on_camera if (current is not None and self._preview_live) else None,
+            "list": listed,
+        }
+        on_disk = previews.on_disk()
+        if on_disk is not None:
+            said["on_disk"] = int(round(on_disk[0], -6))
+            said["limit"] = on_disk[1]
+        if said != self._preview_said:
+            self._preview_said = said
+            self.viewer.preview(said)
+
+    def begin_preview(self, previews: Previews | None = None) -> None:
+        """The operator pressed Live in mesoSPIM: a new, empty preview begins, and the
+        window goes to Preview, whatever mode the operator had chosen. The preview
+        before it leaves the picture."""
+        if previews is not None:
+            self.use_previews(previews)
+        with self._in_turn():
+            if self._closed or self.previews is None:
+                return
+            now = self.clock()
+            self._preview_live = True
+            if self._run_goes_on(now):
+                return  # a run goes on: the microscope cannot be in Live as well
+            self._previewing = True
+            self.microscope = self.mode = "preview"
+            self._take_preview_off()
+            self._preview_shown = None
+            self._preview_fit = True
+            self._say_preview()
+            self._offer()
+            self._outline()
+            self._point(now)
+
+    def preview_frame(self, at: float, frame, **about) -> None:
+        """A frame of Live, thinned out, taken at the time ``at``. ``about`` is what
+        ``Previews.frame`` takes: the size of a pixel, the laser, the zoom, the place
+        of the stage, the sample's angle and the zeros of the stage axes.
+
+        The frame is put into the preview, which decides whether to keep it, and the
+        page is told what changed."""
+        previews = self.previews
+        if previews is None or self._closed:
+            return
+        # Put into the store with the library let go: the page's and the operator's
+        # requests need not wait for it.
+        changes = previews.frame(at, frame, **about)
+        with self._in_turn():
+            if self._closed:
+                return
+            if not self._preview_live and previews.live:
+                self._preview_live = True
+            self._preview_changed(changes)
+
+    def end_preview(self) -> None:
+        """Live has stopped. The preview stays on the picture as it is, and the window
+        stays in Preview, until Live is pressed again or a run starts."""
+        with self._in_turn():
+            self._preview_live = False
+            if self._closed:
+                return
+            self._say_preview()
+            self._point(self.clock())
+
+    def camera(self, fov: dict | None) -> None:
+        """Where the microscope's camera looks now: x and y from low to high and the
+        depth ``z``, in micrometres, or None when that is not known. In Preview its
+        outline is drawn in the picture, and a view that follows the camera goes there."""
+        place = None
+        if fov and all(axis in fov for axis in ("x", "y", "z")):
+            place = {"x": [float(fov["x"][0]), float(fov["x"][1])], "y": [float(fov["y"][0]), float(fov["y"][1])],
+                     "z": float(fov["z"])}
+        with self._in_turn():
+            if place == self._camera or self._closed:
+                return
+            self._camera = place
+            if self.mode == "preview":
+                self._outline()
                 self._point(self.clock())
+
+    def _preview_changed(self, changes: Changes) -> None:
+        """Bring the picture in line with what a frame changed in the preview."""
+        if changes.began:
+            # Another preview: what the page has of the one before is let go.
+            self._take_preview_off()
+            self._preview_fit = True
+        if changes.lasers or changes.began or changes.said:
+            self._say_preview()
+        if self.mode != "preview":
+            return  # made all the same, and shown when the window is in Preview again
+        self._put_preview_on(changes)
+        self._say_preview()
+        self._outline()
+        self._point(self.clock())
+
+    def _put_preview_on(self, changes: Changes | None = None) -> None:
+        """Show the current preview's image data, and tell the page which blocks of it
+        were written again.
+
+        Each laser has two stores: the frames that were kept, and the frame the camera
+        sees now. A store is given to the page under a name. When it has grown, its
+        blocks are numbered from another corner, so the page is given it again under a
+        new name, and the earlier one stays until the new one's picture is up.
+        """
+        preview = self.previews.shown if self.previews is not None else None
+        if preview is None or (self.previews.beginning and preview is self.previews.current):
+            return  # none yet, or Live has just begun and the new one has no frame yet
+        if preview is not self.previews.current:
+            changes = None  # what changed is of the preview being made, which is not the one looked at
+        if preview is not self._preview_shown:
+            self._take_preview_off()
+            self._preview_shown = preview
+        now = self.clock()
+        self._forget_outgoing_preview_stores(now)
+        added = False
+        for laser, held in list(preview.lasers.items()):
+            for which, store in (("kept", held.kept), ("now", held.now)):
+                if store is None or store.low is None:
+                    continue  # nothing was written into it yet; an earlier preview has no current frame
+                on = self._preview_on.get((laser, which))
+                if on is not None and on[1] == store.revision:
+                    files = changes.files.get((laser, which)) if changes is not None else None
+                    if files:
+                        self.viewer.running_changed(on[0], files)
+                    continue
+                name = self.viewer.add_running(PREVIEW, Reading(store), preview.channel(laser), kind="preview")
+                self._preview_on[(laser, which)] = (name, store.revision)
+                added = True
+                if on is not None:
+                    self.viewer.retire_running(on[0])
+                    self._preview_outgoing.append((now + HAND_OVER_S, on[0]))
+        if added and self._preview_fit:
+            # A new preview begins: its first picture is fitted, and from then on the
+            # view is the operator's.
+            self._preview_fit = False
+            self.viewer.fit()
+
+    def _take_preview_off(self) -> None:
+        """Take the preview's image data off the picture. The preview itself is kept by
+        whoever makes it, and is put back when the window is in Preview again."""
+        if not self._preview_on and not self._preview_outgoing:
+            return
+        for name, _ in self._preview_on.values():
+            self.viewer.remove_running(name)
+        for _, name in self._preview_outgoing:
+            self.viewer.remove_running(name)
+        self._preview_on = {}
+        self._preview_outgoing = []
+
+    def _forget_outgoing_preview_stores(self, now: float) -> None:
+        """Let go of the earlier names of preview stores that have grown, once the page
+        has had time to move on to the new ones."""
+        due = [name for until, name in self._preview_outgoing if until <= now]
+        if not due:
+            return
+        self._preview_outgoing = [(until, name) for until, name in self._preview_outgoing if until > now]
+        for name in due:
+            self.viewer.remove_running(name)
 
     def close(self) -> None:
         """The window is going: nothing is looked at or shown any more.
@@ -452,15 +828,15 @@ class Library:
         # Without waiting: if a look is going on right now, it lets them go itself.
         if self._lock.acquire(blocking=False):
             try:
-                self._let_previews_go()
+                self._let_running_stacks_go()
             finally:
                 self._lock.release()
 
-    def _let_previews_go(self) -> None:
+    def _let_running_stacks_go(self) -> None:
         """Forget every stack held in memory. Only for a library that is closed."""
         self._retiring = []
         for dataset in self.datasets:
-            dataset.previews.clear()
+            dataset.held.clear()
             dataset.running = None
 
     # -- what is on offer ----------------------------------------------------------
@@ -484,7 +860,7 @@ class Library:
 
     def _new(self, name: str, path: Path | None, **about) -> Dataset:
         # Never named like the acquisition table's entry, which is always listed.
-        dataset = Dataset(name=free_name([TABLE, *self.names], name), path=path, **about)
+        dataset = Dataset(name=free_name([TABLE, PREVIEW, *self.names], name), path=path, **about)
         self.datasets.append(dataset)
         return dataset
 
@@ -539,12 +915,12 @@ class Library:
             if path is None:
                 path = self._resolved[found.path] = found.path.resolve()
             here.add(path)
-            if self._at(path) is None and path not in self._dismissed and self.collecting:
+            if self._at(path) is None and path not in self._dismissed:
                 self._new(found.name, path, started=found.started)
         for dataset in list(self.datasets):
             # One whose folder was deleted goes from the list.
             gone = dataset.path is not None and not dataset.opened and dataset.path not in here
-            if gone and not dataset.in_run and not dataset.previews and not dataset.path.exists():
+            if gone and not dataset.in_run and not dataset.held and not dataset.path.exists():
                 self._take_off(dataset)
                 self.datasets.remove(dataset)
         top = self._resolved[listed[0].path] if listed else None
@@ -559,14 +935,22 @@ class Library:
         self._sort()
 
     def _show_newest(self, dataset: Dataset | None) -> None:
+        """Show the newest acquisition in place of whichever one was shown for being the
+        newest. If it is not part of the mode the window is in, it is remembered
+        instead, and shown as soon as the window is in its mode."""
         if dataset is None or dataset.hidden:
+            return
+        if not self._belongs(dataset, self.clock()):
+            if not dataset.shown:
+                dataset.parked = False
             return
         for other in self.datasets:
             if other is not dataset and other.shown and not other.by_hand:
                 self._take_off(other)
+        dataset.parked = None
         if not dataset.shown:
             dataset.shown = True
-            self._put_previews_on(dataset)
+            self._put_running_stacks_on(dataset)
             self.viewer.fit()
 
     # -- opening from disk -----------------------------------------------------------
@@ -583,6 +967,8 @@ class Library:
         """
         path = Path(path).expanduser().resolve()
         with self._lock:
+            # A dataset from disk is looked at in Saved: the window goes there.
+            self.mode = "saved"
             held = self._at(path)
             if held is not None:
                 self.show(held.name, True)
@@ -653,7 +1039,7 @@ class Library:
             if dataset is None or dataset.in_run:
                 return False
             self._take_off(dataset)
-            for held in list(dataset.previews):
+            for held in list(dataset.held):
                 self._drop(held)
             if dataset.path is not None and not dataset.opened:
                 self._dismissed.add(dataset.path)
@@ -669,6 +1055,14 @@ class Library:
             dataset = self.dataset(name)
             if dataset is None:
                 return
+            if not self._belongs(dataset, self.clock()):
+                # It is part of another mode than the one on screen, where the panel does
+                # not list it. What is asked is remembered, and done when the window is
+                # in its mode.
+                dataset.hidden = not visible
+                dataset.parked = True if visible else None
+                self._offer()
+                return
             if only:
                 for other in self.datasets:
                     if other is not dataset and other.shown:
@@ -681,7 +1075,7 @@ class Library:
                 if not dataset.shown:
                     dataset.shown = True
                     self._look(dataset, self.clock())
-                    self._put_previews_on(dataset)
+                    self._put_running_stacks_on(dataset)
                     if only or len(self.shown) == 1:
                         self.viewer.fit()
             elif dataset.shown:
@@ -692,9 +1086,9 @@ class Library:
     def _take_off(self, dataset: Dataset) -> None:
         dataset.shown = False
         dataset.by_hand = False
-        for held in dataset.previews:
+        for held in dataset.held:
             if held.name:
-                self.viewer.remove_preview(held.name)
+                self.viewer.remove_running(held.name)
                 held.name = ""
         for tile in dataset.tiles.values():
             self.viewer.guard(tile.path, None)
@@ -705,11 +1099,11 @@ class Library:
         # that has been read stays mapped until it is closed).
         filestack.let_go(in_files)
 
-    def _put_previews_on(self, dataset: Dataset) -> None:
-        for held in dataset.previews:
+    def _put_running_stacks_on(self, dataset: Dataset) -> None:
+        for held in dataset.held:
             # One that the tile on disk has taken over from stays off.
             if not held.name and not held.released:
-                held.name = self.viewer.add_preview(dataset.name, held.preview, held.preview.channel())
+                held.name = self.viewer.add_running(dataset.name, held.running, held.running.channel())
 
     # -- one look at the disk ----------------------------------------------------------
 
@@ -759,10 +1153,9 @@ class Library:
         for dataset in datasets:
             with self._lock:
                 if self._closed:
-                    self._let_previews_go()
+                    self._let_running_stacks_go()
                     return  # closed while this look was going on
-                # A run paused by Live off is left where it is, on disk too.
-                wanted = dataset in self.datasets and dataset.shown and (self.collecting or not dataset.in_run)
+                wanted = dataset in self.datasets and dataset.shown
                 paths = dataset.tile_paths() if wanted else []
                 if wanted:
                     dataset.found_tiles = len(paths)
@@ -770,7 +1163,7 @@ class Library:
                 self._make_way()
                 with self._lock:
                     if self._closed:
-                        self._let_previews_go()
+                        self._let_running_stacks_go()
                         return
                     if dataset not in self.datasets or not dataset.shown:
                         break  # taken off the list or hidden while this look was going on
@@ -784,6 +1177,7 @@ class Library:
                 return
             self._open_from_files(now)
             self._hand_over(now)
+            self._say_preview()  # the list of previews and their size on disk
             overviews = [(dataset, self._wants_overview(dataset, now)) for dataset in self.datasets]
         for dataset, wanted in overviews:
             # Outside the library's turn: making one reads the tiles' descriptions.
@@ -862,8 +1256,8 @@ class Library:
             # screen from the camera's frames, and its files are kept from the page
             # until it is whole: there is nothing to gain from watching them land.
             # An earlier stack of the same tile that is waiting to be handed over
-            # from its preview is another matter: that needs the tile looked at.
-            mine = [held for held in dataset.previews if held.store == path and not held.released]
+            # from its copy in memory is another matter: that needs the tile looked at.
+            mine = [held for held in dataset.held if held.store == path and not held.released]
             fed = (
                 dataset.running is not None
                 and any(held.ended is None for held in mine)
@@ -892,7 +1286,7 @@ class Library:
             # folder may, and so may one the microscope is running, or one
             # whose files are young; one opened from last year hardly.
             growing = dataset.path == self._top or dataset.in_run or tile.recent()
-            if dataset.in_run and dataset.previews:
+            if dataset.in_run and dataset.held:
                 # The microscope says which tile it writes next (begin_stack wakes
                 # it), so the others of its run need no watching: a glance now and
                 # then is enough, in case something reached them by another road.
@@ -940,7 +1334,7 @@ class Library:
             tile.progress.add(files)
         kept = [file for file in files if tile.held_back(file)] if tile.held else []
         if kept:
-            for held in dataset.previews:
+            for held in dataset.held:
                 if held.store == path and not held.released and held.stack in tile.held:
                     held.files.extend(f for f in kept if tile.progress.stack_of(f) == held.stack)
             kept_back = set(kept)
@@ -974,9 +1368,9 @@ class Library:
             # keep an eye on: its next files land any second.
             tile.woken_at = now
         dataset.tiles[path] = tile
-        for held in dataset.previews:
+        for held in dataset.held:
             if held.store == path and not held.released:
-                held.stack = tile.stack_key(held.preview.stack.time_point, held.preview.stack.channel_index)
+                held.stack = tile.stack_key(held.running.stack.time_point, held.running.stack.channel_index)
                 if tile.progress is not None:
                     held.files.extend(f for f in files if tile.progress.stack_of(f) == held.stack)
         self._hold(dataset, tile)
@@ -1003,7 +1397,7 @@ class Library:
         path, store, progress = tile.path, tile.store, tile.progress
         if progress is None or dataset.in_run:
             return 0
-        if any(held.store == path and not held.released for held in dataset.previews):
+        if any(held.store == path and not held.released for held in dataset.held):
             return 0
         wall = time.time()
         if wall - store.stamp[0] / 1e9 < SETTLED_S:
@@ -1017,10 +1411,10 @@ class Library:
 
     @staticmethod
     def _hold(dataset: Dataset, tile: Tile) -> None:
-        """Work out which stacks of a tile are shown from a preview and so kept back."""
+        """Work out which stacks of a tile are shown from a running stack and so kept back."""
         tile.held = {
             held.stack
-            for held in dataset.previews
+            for held in dataset.held
             if held.store == tile.path and held.stack is not None and not held.released
         }
 
@@ -1029,7 +1423,7 @@ class Library:
     def begin_stack(self, stack: Stack) -> None:
         """The microscope is about to acquire a stack: show it from memory as it comes."""
         with self._in_turn():
-            if self._closed or not self.collecting:
+            if self._closed:
                 return
             now = self.clock()
             folder = stack.folder.expanduser().resolve() if stack.folder is not None else None
@@ -1058,7 +1452,12 @@ class Library:
                     other.in_run = False
                     other.over = True
                 dataset.in_run = True
+                dataset.finished = {}
                 dataset.hidden = any(other.hidden for other in before)
+                # A run that starts takes the window to Acquiring. (A time lapse that
+                # moves on to its next folder is the same run still: a mode the
+                # operator chose meanwhile stands.)
+                self._settle_mode(now)
                 self._show_newest(dataset)
                 self._sort()
             dataset.over = False
@@ -1066,10 +1465,10 @@ class Library:
             if saved_as is not None:
                 dataset.files.add(saved_as)
             store = stack.store.expanduser().resolve() if stack.store is not None else None
-            earlier = list(dataset.previews)
-            preview = PreviewStack(stack)
-            held = Held(preview=preview, name="", layer=dataset.name, began=now, store=store)
-            dataset.previews.append(held)
+            earlier = list(dataset.held)
+            running = RunningStack(stack)
+            held = Held(running=running, name="", layer=dataset.name, began=now, store=store)
+            dataset.held.append(held)
             tile = dataset.tiles.get(store) if store is not None else None
             if tile is not None:
                 held.stack = tile.stack_key(stack.time_point, stack.channel_index)
@@ -1086,14 +1485,14 @@ class Library:
                 # The same stack once more -- stopped and started again -- takes
                 # the place of the earlier try, which lets go only now that the
                 # new one holds the stack's files back.
-                before = old.preview.stack
+                before = old.running.stack
                 same_place = old.store == store if store is not None else (
                     old.store is None and before.origin_um == stack.origin_um
                 )
                 if same_place and (before.time_point, before.channel) == (stack.time_point, stack.channel):
                     self._drop(old)
             if dataset.shown:
-                held.name = self.viewer.add_preview(dataset.name, preview, preview.channel())
+                held.name = self.viewer.add_running(dataset.name, running, running.channel())
             self._plane_at = -1e9
             self._offer()
 
@@ -1105,7 +1504,7 @@ class Library:
         listed again from its files when the run is over.) One the operator opened, or one
         on screen from earlier frames, stays."""
         for other in list(self.datasets):
-            if other.path is None or other.opened or other.in_run or other.previews:
+            if other.path is None or other.opened or other.in_run or other.held:
                 continue
             if not filestack.is_run(other.path):
                 continue
@@ -1118,7 +1517,7 @@ class Library:
     def add_plane(self, index: int, frame) -> None:
         """A frame of the stack being acquired: its plane number and its pixels as written."""
         with self._in_turn():
-            if self._closed or not self.collecting:
+            if self._closed:
                 return
             now = self.clock()
             held = self._acquiring()
@@ -1127,17 +1526,17 @@ class Library:
             if held is None or now - self._plane_at < 0.9 / PLANES_PER_S:
                 return
             self._plane_at = now
-            preview = held.preview
-            unlit = preview.window is None
-            first = preview.top < 0
-            files = preview.add(index, frame)
+            running = held.running
+            unlit = running.window is None
+            first = running.top < 0
+            files = running.add(index, frame)
             if first and files:
                 self._offer()  # no longer waiting for its first planes
             if not held.name:
                 return
-            if unlit and preview.window is not None:
-                self.viewer.set_window(held.layer, preview.stack.channel, preview.window, only_if_unset=True)
-            self.viewer.preview_landed(held.name, files)
+            if unlit and running.window is not None:
+                self.viewer.set_window(held.layer, running.stack.channel, running.window, only_if_unset=True)
+            self.viewer.running_landed(held.name, files)
             self._point(now)
 
     def end_stack(self) -> None:
@@ -1148,12 +1547,19 @@ class Library:
                 if dataset.running is None:
                     continue
                 dataset.running = None
-                for held in dataset.previews:
+                for held in dataset.held:
                     if held.ended is None:
                         held.ended = now
-                        files = held.preview.finish()
+                        stack = held.running.stack
+                        point, channels = dataset.finished.get(stack.tile, (stack.time_point, set()))
+                        if stack.time_point > point:
+                            point, channels = stack.time_point, set()
+                        if stack.time_point == point:
+                            channels.add(stack.channel)
+                        dataset.finished[stack.tile] = (point, channels)
+                        files = held.running.finish()
                         if held.name:
-                            self.viewer.preview_landed(held.name, files)
+                            self.viewer.running_landed(held.name, files)
 
     def end_run(self) -> None:
         """The microscope has finished the whole run: nothing more is coming."""
@@ -1176,7 +1582,7 @@ class Library:
         shown, it has many tiles, every one of them is on the list and finished, and
         the microscope is not running it. A picture of tiles that are still changing
         would be out of date as soon as it was made."""
-        if not dataset.shown or dataset.in_run or dataset.previews or dataset.running is not None:
+        if not dataset.shown or dataset.in_run or dataset.held or dataset.running is not None:
             return False
         if len(dataset.tiles) < OVERVIEW_FROM_TILES or len(dataset.tiles) != dataset.found_tiles:
             return False
@@ -1229,15 +1635,15 @@ class Library:
     def _acquiring(self) -> Held | None:
         for dataset in self.datasets:
             if dataset.running is not None:
-                for held in reversed(dataset.previews):
+                for held in reversed(dataset.held):
                     if held.ended is None:
                         return held
         return None
 
     def _hand_over(self, now: float) -> None:
-        """Give finished stacks to the page from disk, and take their previews away after."""
+        """Give finished stacks to the page from disk, and take their copies in memory away after."""
         for dataset in self.datasets:
-            for held in list(dataset.previews):
+            for held in list(dataset.held):
                 if held.ended is None or held.released or held.store is None:
                     continue
                 tile = dataset.tiles.get(held.store)
@@ -1252,22 +1658,22 @@ class Library:
         for due, held in list(self._retiring):
             if now >= due:
                 self._drop(held)
-        # Finished previews stay only within a budget; the oldest go first. Those
+        # The copies of finished stacks stay only within a budget; the oldest go first. Those
         # with nothing on disk to take their place are all there is of their
         # stacks, so the ones that have a tile go before them.
-        finished = [(d, h) for d in self.datasets for h in d.previews if h.ended is not None]
-        total = sum(held.preview.bytes for _, held in finished)
+        finished = [(d, h) for d in self.datasets for h in d.held if h.ended is not None]
+        total = sum(held.running.bytes for _, held in finished)
         for dataset, held in sorted(finished, key=lambda pair: (pair[1].store is None, pair[1].began)):
-            if total <= PREVIEW_BYTES:
+            if total <= RUNNING_BYTES:
                 break
-            total -= held.preview.bytes
+            total -= held.running.bytes
             tile = dataset.tiles.get(held.store) if held.store is not None else None
             if tile is not None and not held.released and held.stack is not None:
                 self._release(dataset, tile, held, now)
             self._drop(held)
 
     def _release(self, dataset: Dataset, tile: Tile, held: Held, now: float) -> None:
-        """Let the page have a stack from disk, and its preview go once that is drawn."""
+        """Let the page have a stack from disk, and its copy in memory go once that is drawn."""
         held.released = True
         if tile.progress is not None and held.stack is not None and not tile.progress.complete(held.stack):
             tile.late_until = now + LATE_FILES_S
@@ -1275,15 +1681,15 @@ class Library:
         files, held.files = held.files, []
         self._pass_on(dataset, tile, held, files)
         if held.name:
-            self.viewer.retire_preview(held.name)
+            self.viewer.retire_running(held.name)
         self._retiring.append((now + HAND_OVER_S, held))
 
     def _pass_on(self, dataset: Dataset, tile: Tile, held: Held, files: list[str]) -> None:
-        """What was kept back for a preview that lets go: named to the page, unless the
+        """What was kept back for a running stack that lets go: named to the page, unless the
         same stack is being acquired once more -- then it stays kept back, for the
-        preview that shows it now."""
+        running stack that shows it now."""
         if held.stack in tile.held:
-            for other in dataset.previews:
+            for other in dataset.held:
                 if other is not held and not other.released and (other.store, other.stack) == (held.store, held.stack):
                     other.files.extend(files)
                     return
@@ -1291,14 +1697,14 @@ class Library:
         self.viewer.landed(tile.path, list(dict.fromkeys(files)))
 
     def _drop(self, held: Held) -> None:
-        """Let a preview go for good."""
+        """Let a running stack go for good."""
         self._retiring = [(due, other) for due, other in self._retiring if other is not held]
         if held.name:
-            self.viewer.remove_preview(held.name)
+            self.viewer.remove_running(held.name)
             held.name = ""
         for dataset in self.datasets:
-            if held in dataset.previews:
-                dataset.previews.remove(held)
+            if held in dataset.held:
+                dataset.held.remove(held)
                 tile = dataset.tiles.get(held.store) if held.store is not None else None
                 if tile is not None and not held.released:
                     held.released = True
@@ -1329,6 +1735,8 @@ class Library:
                 return
             self._plan = plan
             self._offer()
+            if self.mode == "preview":
+                self._outline()  # in Preview the table's tiles are outlines in the picture
 
     def _table_entry(self) -> dict | None:
         places, selected, channels = self._plan
@@ -1346,7 +1754,6 @@ class Library:
             "table": True,
             "shown": False,
             "live": False,
-            "paused": False,
             "removable": False,
             "tiles": None,
             "note": "",
@@ -1362,6 +1769,8 @@ class Library:
             return True
         if dataset.over:
             return False
+        if now < dataset.live_until:
+            return True
         return any(
             tile.landing.grew and now - tile.landing.changed_at < LIVE_S
             for tile in dataset.tiles.values()
@@ -1369,20 +1778,24 @@ class Library:
 
     def _offer(self) -> None:
         now = self.clock()
+        self._settle_mode(now)
         offered = []
         # A dataset opened from disk is not the microscope's: while one is listed, the
         # acquisition table is left out, so that its tiles are not mixed with the dataset's.
+        # In Acquiring the list holds the run in progress and nothing else. In Preview it
+        # holds nothing: the tiles of the table are drawn in the picture, as outlines.
         opened = any(dataset.opened for dataset in self.datasets)
-        table = None if opened else self._table_entry()
+        table = None if opened or self.mode != "saved" else self._table_entry()
         if table is not None:
             offered.append(table)
         for dataset in self.datasets:
+            if not self._belongs(dataset, now):
+                continue  # part of another mode: listed there
             live = self._is_live(dataset, now)
             entry = {
                 "name": dataset.name,
                 "shown": dataset.shown,
                 "live": live,
-                "paused": live and not self.collecting,
                 "removable": not dataset.in_run,
                 "tiles": self._tile_count(dataset) if dataset.shown else None,
                 "note": self._note(dataset),
@@ -1402,6 +1815,86 @@ class Library:
         if offered != self._offered:
             self._offered = offered
             self.viewer.offer(offered)
+            self._outline()
+
+    def _outline(self) -> None:
+        """Bring the orientation aids in the picture up to date (``Viewer.aids``): the
+        box around everything that is shown, an outline for each of its tiles, and the
+        outline of the newest plane of a run.
+
+        They are worked out from what the panel lists, so the picture and the list
+        always agree. An acquisition that is not shown has no outlines, and neither
+        has the acquisition table, which holds no data.
+
+        In Preview they are other things: the box is around what has been explored so
+        far together with the tiles of the acquisition table, those tiles are outlined
+        as planned, so that the operator sees where they will acquire, and the blue
+        outline is around the frame the camera sees now."""
+        if self.mode == "preview":
+            self.viewer.aids(self._preview_aids())
+            return
+        tiles = []
+        spans: dict[str, list[float]] = {"x": [], "y": [], "z": []}
+        for entry in self._offered or ():
+            if not entry.get("shown"):
+                continue
+            for position in entry.get("positions") or ():
+                um = position.get("um") or {}
+                if "x" not in um or "y" not in um:
+                    continue
+                tiles.append({"x": um["x"], "y": um["y"], "state": _AID_STATES.get(position.get("state"), "saved")})
+                for axis, edges in spans.items():
+                    edges.extend(um.get(axis, ()))
+        aids: dict = {}
+        if tiles:
+            aids["tiles"] = tiles
+            if all(spans.values()):
+                aids["box"] = {axis: [min(edges), max(edges)] for axis, edges in spans.items()}
+            if self._newest is not None:
+                aids["newest"] = self._newest
+        self.viewer.aids(aids or None)
+
+    def _preview_aids(self) -> dict | None:
+        """The box and outlines of Preview (see _outline), or None with nothing to draw."""
+        tiles = []
+        spans: dict[str, list[float]] = {"x": [], "y": [], "z": []}
+        for _name, (x0, x1, y0, y1, z0, z1) in self._plan[0]:
+            tiles.append({"x": [x0, x1], "y": [y0, y1], "state": "planned"})
+            for axis, edges in (("x", (x0, x1)), ("y", (y0, y1)), ("z", (z0, z1))):
+                spans[axis].extend(edges)
+        preview = self._preview_shown
+        explored = preview.explored_um if preview is not None else None
+        if explored is not None:
+            for axis in spans:
+                spans[axis].extend(explored[axis])
+        aids: dict = {}
+        camera = self._camera
+        if camera is not None:
+            # On the floor as the tile the microscope is at, and at its own depth.
+            tiles.append({"x": camera["x"], "y": camera["y"], "state": "acquiring"})
+            aids["newest"] = camera
+            for axis in ("x", "y"):
+                spans[axis].extend(camera[axis])
+            spans["z"].append(camera["z"])
+        if tiles:
+            aids["tiles"] = tiles
+        if all(spans.values()):
+            box = {axis: [min(edges), max(edges)] for axis, edges in spans.items()}
+            if box["z"][1] <= box["z"][0]:
+                # One plane only: the box is given the depth of that plane.
+                box["z"][1] = box["z"][0] + (preview.voxel_um[0] if preview is not None else 1.0)
+            aids["box"] = box
+        return aids or None
+
+    def _mark_newest(self, place: dict | None, depth: float | None = None) -> None:
+        """Remember where the newest plane of the run lies (the place of its tile and
+        its own depth), or that there is none, and draw its outline."""
+        newest = None
+        if place is not None and depth is not None and "x" in place and "y" in place:
+            newest = {"x": place["x"], "y": place["y"], "z": float(depth)}
+        if newest != self._newest:
+            self._newest = newest
+            self._outline()
 
     @staticmethod
     def _positions(dataset: Dataset) -> list[dict]:
@@ -1421,22 +1914,26 @@ class Library:
             for name in dataset.listed_positions:
                 place = dataset.listed_places.get(name)
                 found.setdefault(name, {"um": place} if place else {})
-        for held in dataset.previews:
-            stack = held.preview.stack
+        for held in dataset.held:
+            stack = held.running.stack
             if stack.tile:
                 found.setdefault(stack.tile, {}).setdefault("um", stack_place(stack))
         if dataset.in_run:
             # Of each tile, the channels whose stack the microscope has finished, at its newest time point.
-            finished: dict[str, tuple[int, set[str]]] = {}
-            for held in dataset.previews:
-                stack = held.preview.stack
+            # What the run has finished so far is remembered with the dataset; the stacks
+            # still held in memory add the one being acquired, and a newer time point.
+            finished: dict[str, tuple[int, set[str]]] = {
+                tile: (point, set(channels)) for tile, (point, channels) in dataset.finished.items()
+            }
+            for held in dataset.held:
+                stack = held.running.stack
                 point, channels = finished.get(stack.tile, (stack.time_point, set()))
                 if stack.time_point > point:
                     point, channels = stack.time_point, set()
                 if held.ended is not None and stack.time_point == point:
                     channels.add(stack.channel)
                 finished[stack.tile] = (point, channels)
-            last = dataset.previews[-1].preview.stack if dataset.previews else None
+            last = dataset.held[-1].running.stack if dataset.held else None
             wanted = len(last.channels) if last is not None else 1
             # The tile being acquired; between two of its stacks, the one last begun, until it is whole.
             now = dataset.running.tile if dataset.running is not None else (
@@ -1453,7 +1950,7 @@ class Library:
                     position["acquired"] = done
                 else:
                     position["state"] = "next"
-            total = max((held.preview.stack.tiles for held in dataset.previews), default=0)
+            total = max((held.running.stack.tiles for held in dataset.held), default=0)
             for number in range(1, total + 1):
                 found.setdefault(f"Tile {number}", {"state": "next"})
             # Where the tiles lie that have not begun, from what the microscope last said.
@@ -1466,8 +1963,8 @@ class Library:
     def _channels(dataset: Dataset) -> list[str]:
         """Its channels, in the order they are saved: as the microscope said, as the tiles
         shown hold them, or read once from its first tile."""
-        for held in reversed(dataset.previews):
-            return list(held.preview.stack.channels)
+        for held in reversed(dataset.held):
+            return list(held.running.stack.channels)
         labels: list[str] = []
         stores = [tile.store for tile in dataset.tiles.values()] if dataset.shown else []
         if not stores and not dataset.listed_channels:
@@ -1490,7 +1987,7 @@ class Library:
         """How many tiles are shown: stores at different places. A run saved as one
         store per tile and channel has several stores to a tile. A run with nothing
         on disk the viewer reads (TIFF, HDF5, raw) is shown from the camera's frames:
-        its tiles are the places of its previews."""
+        its tiles are the places of its running stacks."""
         places = set()
         for tile in dataset.tiles.values():
             store = tile.store
@@ -1502,12 +1999,12 @@ class Library:
                 )
             )
         if not places:
-            places = {tuple(round(value, 3) for value in held.preview.stack.origin_um) for held in dataset.previews}
+            places = {tuple(round(value, 3) for value in held.running.stack.origin_um) for held in dataset.held}
         return len(places)
 
     @staticmethod
     def _holds_nothing(dataset: Dataset) -> bool:
-        if any(held.preview.top >= 0 for held in dataset.previews):
+        if any(held.running.top >= 0 for held in dataset.held):
             return False
         # A stack in a TIFF, raw or HDF5 file is all there: nothing lands in it to be seen.
         return not any(tile.in_a_file or tile.landing.holds_data for tile in dataset.tiles.values())
@@ -1525,21 +2022,34 @@ class Library:
 
     def _point(self, now: float) -> None:
         """Say where the newest data is, for a view that follows the acquisition."""
-        if not self.collecting:
-            # Live off: nothing comes in, so there is nothing to follow.
-            self.viewer.look_at_newest()
+        if self.mode == "preview":
+            # In Preview the view follows the camera itself: across as well as in depth,
+            # for as long as Live is on.
+            self._newest = None
+            camera = self._camera
+            current = self.previews.current if self.previews is not None else None
+            if self._preview_live and camera is not None and self._preview_on and self._preview_shown is current:
+                self.viewer.look_at_newest(
+                    x=(camera["x"][0] + camera["x"][1]) / 2, y=(camera["y"][0] + camera["y"][1]) / 2, z=camera["z"]
+                )
+            else:
+                self.viewer.look_at_newest()
             return
         held = self._acquiring()
         if held is not None and held.name:
-            depth = held.preview.newest_um
+            depth = held.running.newest_um
             if depth is not None:
-                preview = held.preview
+                running = held.running
+                stack = running.stack
                 self.viewer.look_at_newest(
                     z=depth,
-                    t=float(preview.stack.time_point),
-                    preview=held.name,
-                    chunk=[0, 0, preview.top, preview.stack.channel_index, 0],
+                    t=float(stack.time_point),
+                    running=held.name,
+                    chunk=[0, 0, running.top, stack.channel_index, 0],
+                    progress={"tile": stack.tile, "tiles": stack.tiles,
+                              "plane": running.plane + 1, "planes": stack.planes},
                 )
+                self._mark_newest(stack_place(running.stack), depth)
                 return
         newest: tuple[float, Tile] | None = None
         for dataset in self.datasets:
@@ -1553,11 +2063,18 @@ class Library:
             where = _newest_plane(newest[1])
             if where is not None:
                 self.viewer.look_at_newest(**where)
+                self._mark_newest(store_place(newest[1].store), where["z"])
                 return
         # Between two stacks of a run the view stays where it is, and a run counts
         # as going on: only when nothing is fed or written any more is it over.
         if held is None and not any(self._is_live(dataset, now) for dataset in self.datasets):
             self.viewer.look_at_newest()
+            self._mark_newest(None)
+        elif held is not None and not held.name:
+            # The run goes on, but it is off the picture: the operator has hidden it, or
+            # is looking at Saved. There is nothing on screen to follow.
+            self.viewer.look_at_newest()
+            self._mark_newest(None)
 
 
 _TILE_NUMBER = re.compile(r"Tile(\d+)")
@@ -1571,6 +2088,14 @@ def position_name(path: Path) -> str:
         return in_a_file
     found = _TILE_NUMBER.search(path.name)
     return f"Tile {int(found.group(1)) + 1}" if found else plain_name(path)
+
+
+# How the outline of a tile is drawn in the picture, from the state the panel's map
+# gives it. A tile of a run that is not finished yet is "planned": one that waits for
+# its turn ("next"), and also one that has only some of its channels so far ("part"),
+# because the microscope will come back to it. A tile with no state belongs to an
+# acquisition that is over, and is "saved".
+_AID_STATES = {"now": "acquiring", "next": "planned", "part": "planned", "done": "saved"}
 
 
 def _position_order(name: str) -> tuple:
@@ -1615,7 +2140,10 @@ def _newest_plane(tile: Tile) -> dict[str, float] | None:
     store = tile.store
     z = store.axis_index("z")
     _, factor = store.axes[z].si
-    where = {"z": (store.translation[z] + (planes - 1) * store.scale[z]) * factor * 1e6}
+    where = {
+        "z": (store.translation[z] + (planes - 1) * store.scale[z]) * factor * 1e6,
+        "progress": {"plane": planes, "planes": int(store.shape[z])},
+    }
     if any(axis.name == "t" for axis in store.axes):
         where["t"] = float(progress.newest[0])
     return where

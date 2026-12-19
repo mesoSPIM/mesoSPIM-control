@@ -41,9 +41,9 @@ def a_cfg(flipped=(False, False), binning="1x1") -> SimpleNamespace:
     )
 
 
-def a_state(x=0.0, y=0.0, zoom="2x", binning="1x1", acq_list=None, state="idle") -> dict:
+def a_state(x=0.0, y=0.0, zoom="2x", binning="1x1", acq_list=None, state="idle", z=0.0) -> dict:
     return {
-        "position": {"x_pos": x, "y_pos": y, "z_pos": 0.0, "f_pos": 0.0, "theta_pos": 0.0},
+        "position": {"x_pos": x, "y_pos": y, "z_pos": z, "f_pos": 0.0, "theta_pos": 0.0},
         "zoom": zoom, "camera_binning": binning, "acq_list": acq_list, "state": state,
     }
 
@@ -76,14 +76,20 @@ def test_every_selected_row_marks_its_tile_once():
 
 
 def test_the_field_of_view_is_where_a_stack_started_here_would_lie():
-    """The camera's box on the map: the stage position, as wide as a frame at the zoom set."""
+    """The camera's box on the map: the stage position, as wide as a frame at the zoom set.
+    With it comes the depth the camera looks at: where the first plane of that stack would lie."""
     for flipped in ((False, False), (True, True)):
         cfg = a_cfg(flipped)
         core = SimpleNamespace(cfg=cfg)
         rows = AcquisitionList([a_row("b.ome.zarr", x=1500.0, y=-200.0)])
-        (_, (x0, x1, y0, y1, _, _)), = table_plan(core, rows, FRAME)[0]
-        fov = field_of_view(cfg, a_state(x=1500.0, y=-200.0), FRAME)
-        assert fov == {"x": [x0, x1], "y": [y0, y1]}, f"flipped {flipped}"
+        (_, (x0, x1, y0, y1, z0, _)), = table_plan(core, rows, FRAME)[0]
+        fov = field_of_view(cfg, a_state(x=1500.0, y=-200.0, z=z0), FRAME)
+        # ...and the stage position as the operator reads it, which a flipped axis does not change.
+        assert fov == {"x": [x0, x1], "y": [y0, y1], "z": z0, "position": [1500.0, -200.0, z0]}, f"flipped {flipped}"
+    assert field_of_view(a_cfg(), a_state(z=-320.5), FRAME)["z"] == -320.5
+    no_depth = a_state()
+    del no_depth["position"]["z_pos"]
+    assert set(field_of_view(a_cfg(), no_depth, FRAME)) == {"x", "y"}, "a stage that does not say its depth"
     fov = field_of_view(a_cfg(), a_state(zoom="1x"), FRAME)
     assert fov["x"][1] == pytest.approx(2304 * 6.55) and fov["y"][1] == pytest.approx(2048 * 6.55)
 
@@ -208,6 +214,8 @@ def test_no_acquisition_is_named_like_the_table(library):
 
     library.plan(PLACES)
     library.begin_stack(_stack(TABLE))
+    assert [one["name"] for one in offered(library)] == [f"{TABLE} (2)"], "Acquiring lists the run alone"
+    library.end_run()
     names = [one["name"] for one in offered(library)]
     assert names[0] == TABLE and names.count(TABLE) == 1 and len(names) == 2
 

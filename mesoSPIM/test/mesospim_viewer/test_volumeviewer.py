@@ -4,7 +4,7 @@
 of its helpers are plain functions, tested here with stand-ins for the Core,
 the acquisition and the acquisition list: which time point a file name of a
 time lapse names, and the description of a stack (``describe_stack``) the
-viewer's preview is placed by. ``Feed`` listens to the Core's signals; what it
+viewer's running stack is placed by. ``Feed`` listens to the Core's signals; what it
 makes of the end of a run is tested by calling it with a stand-in for itself.
 No microscope, no window.
 """
@@ -121,7 +121,7 @@ def test_a_stack_is_described_by_what_the_writers_save():
     assert stack.time_point == 0
 
 
-def test_the_preview_and_the_map_lie_where_the_writers_save_the_tile():
+def test_the_running_stack_and_the_map_lie_where_the_writers_save_the_tile():
     """On a microscope whose x and y buttons are flipped, the writers save a tile with those
     axes the other way round (``stack_origin_um``). The stack shown from the camera, and the
     map of the tiles, use the same place, so nothing jumps when the tile is read from disk."""
@@ -135,7 +135,7 @@ def test_the_preview_and_the_map_lie_where_the_writers_save_the_tile():
     assert places["Tile 2"][0] == 0.0, "the tile with the smaller stage x lies further along x"
 
 
-def test_a_run_saved_as_tiff_has_a_preview_and_no_place_on_disk():
+def test_a_run_saved_as_tiff_has_a_running_stack_and_no_place_on_disk():
     rows = AcquisitionList([a_row("brain_Mag2x_Tile0_Ch488.tiff"), a_row("brain_Mag2x_Tile1_Ch488.tiff", x=1500.0)])
     for core in (a_core(), a_core(SimpleNamespace(current_acquire_file_path="/data/session/brain.tiff"))):
         stack = describe_stack(core, rows[0], rows, (512, 512))
@@ -330,6 +330,14 @@ def a_feed(window=None, time_point=None, **core) -> SimpleNamespace:
         pending=("an acquisition", "its list"),
         running=True,
         time_point=time_point,
+        # What the feed remembers of the microscope's activity: a run is going on.
+        run="run",
+        between=False,
+        aside=None,
+        aside_ending=False,
+        # No preview is made in these tests: the feed then leaves Live alone.
+        previews=None,
+        preview_told=None,
     )
     feed.window = lambda: Feed.window(feed)
     return feed

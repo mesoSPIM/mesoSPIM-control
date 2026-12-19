@@ -397,14 +397,14 @@ def test_the_microscopes_feed_reaches_the_library_through_the_window(tmp_path, q
     window.add_plane(0, frame)
     assert time.perf_counter() - began < 1.0, "handing a frame over returns at once"
     assert _until(qt, lambda: library.shown) == ["run"]
-    assert _until(qt, lambda: landed(view, "live/")), "the first plane was announced"
-    held = library.dataset("run").previews[0]
-    assert held.preview.shape == (16, 512, 512), "thinned out before it was handed on"
+    assert _until(qt, lambda: landed(view, "running/")), "the first plane was announced"
+    held = library.dataset("run").held[0]
+    assert held.running.shape == (16, 512, 512), "thinned out before it was handed on"
     assert offered(view)["run"]["live"] is True and offered(view)["run"]["note"] == "Tile 1 of 1 · 488"
     for plane in range(1, 16):
-        _spin(qt, 0.3)  # frames closer together than the preview takes them are passed over
+        _spin(qt, 0.3)  # frames closer together than the running stack takes them are passed over
         window.add_plane(plane, frame)
-    assert _until(qt, lambda: held.preview.top, lambda top: top == 15) == 15
+    assert _until(qt, lambda: held.running.top, lambda top: top == 15) == 15
     assert follow(view)["z"] == pytest.approx(75.0)
     window.end_stack()
     assert _until(qt, lambda: library.dataset("run").running is None)

@@ -21,6 +21,7 @@
  */
 import { makeLayer, deleteLayer } from "neuroglancer/unstable/layer/index.js";
 import { layerDataSourceSpecificationFromJson } from "neuroglancer/unstable/layer/layer_data_source.js";
+import { isAids } from "./aids.js";
 import { forgetOverview, reflectOverview, reflectTimes } from "./overview.js";
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -161,7 +162,7 @@ function reconcileSources(layer, entry, spec) {
 // The engine keeps the channel axis as a dimension of the layer's own, and
 // Python pins it ("localPosition"). The dimension exists only while a source
 // of the layer has it: when the last one goes and another comes -- a stack's
-// preview handed over, the next stack's preview arriving -- the engine makes
+// copy in memory handed over, the next stack's arriving -- the engine makes
 // it anew, in the middle of its range. So the pin is put back whenever the
 // layer's own space changes.
 
@@ -236,14 +237,15 @@ export function applyLayers(viewer, specs, between) {
   const wanted = new Set(specs.map((spec) => spec.name));
   let changed = false;
   for (const managed of [...manager.managedLayers]) {
-    if (wanted.has(managed.name)) continue;
+    // The box and outlines in the picture are the page's own layer (aids.js), not Python's.
+    if (wanted.has(managed.name) || isAids(managed)) continue;
     remember(managed);
     deleteLayer(managed);
     held.delete(managed.name);
     forgetOverview(managed.name);
     changed = true;
   }
-  between?.(manager.managedLayers.length);
+  between?.(manager.managedLayers.filter((managed) => !isAids(managed)).length);
   specs.forEach((spec, index) => {
     let managed = manager.getLayerByName(spec.name);
     const entry = held.get(spec.name);
@@ -275,7 +277,7 @@ export function applyLayers(viewer, specs, between) {
       ids: [...(spec._sources ?? [])],
       set: { ...(spec.shaderControls ?? {}) },
       touched: kept ? { ...kept.touched } : {},
-      retiring: new Map(), // previews the tile on disk is taking over from, and since when
+      retiring: new Map(), // running stacks the tile on disk is taking over from, and since when
       retired: new Set(), // ...and those already let go
     });
     const made = managed.layer;
@@ -297,10 +299,10 @@ export function applyLayers(viewer, specs, between) {
   for (const listener of listeners) listener(changed);
 }
 
-// -- handing a finished stack over from its preview to the tile on disk ------------------
+// -- handing a finished stack over from its copy in memory to the tile on disk ------------------
 //
 // Python says when a stack is whole on disk and the page may read it (the
-// tile's chunks are named as landed in the same breath). The preview stays
+// tile's chunks are named as landed in the same breath). The running stack stays
 // until the tile's own picture is up -- every chunk the view needs of that
 // layer loaded -- so the stack never drops out of the picture in between.
 

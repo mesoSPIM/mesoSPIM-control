@@ -25,7 +25,7 @@ of this page.
    They include the tests that open the real viewer window.
 2. **The rehearsal** (about 5 minutes, leave the window alone while it runs).
    One command opens the Volume Viewer on the PC's own screen and graphics card
-   and goes through eleven steps an operator would. It writes
+   and goes through twelve steps an operator would. It writes
    `volume_viewer_rehearsal.txt` with PASS or FAIL for each step, how long a
    frame takes on this PC, and how much memory the viewer chose.
 3. **What the viewer chose for memory.** mesoSPIM's log has lines that begin
@@ -53,6 +53,112 @@ short, do these first.
   frame times in the rehearsal's report.
 - **A run saved as TIFF and one as HDF5**, opened in the viewer: do
   neighbouring tiles lie where they should?
+- **The three modes against mesoSPIM itself.** One command starts mesoSPIM in
+  demo mode, does a snap, Live, a run and a time lapse, and prints which mode
+  the viewer is in after each:
+  `python -m mesoSPIM.test.mesospim_viewer.demo_mode_check <a folder to save into>`.
+  It passed on Linux and on the benchtop mesoSPIM's Windows PC. What to expect
+  is at the top of that file.
+- **The box and the outlines in 3D** (check 18). They were built and tested
+  in a current browser that draws 3D without a graphics card. On the PC, see
+  that they are there in the real window, that the blue outline follows the
+  tile being acquired, and that turning the picture stays smooth.
+
+## Preview: the checks on the microscope itself
+
+Preview is the picture the viewer builds while mesoSPIM's Live is on. Everything
+that a script can check without a microscope has been checked: in the tests, in
+the rehearsal (its step "A preview is painted while a pretend stage is driven in
+Live"), and against mesoSPIM in demo mode (`demo_mode_check.py`). What is left
+needs the real camera, the real stage and a sample, and somebody who looks.
+
+Before you start:
+
+- The configuration file needs a folder for the previews, on a fast local drive:
+  `volume_viewer = {'preview_folder': 'D:/mesoSPIM_previews'}`. Without it
+  Preview is dimmed on the viewer's switch, and pointing at it says why.
+- Put a sample in that you know: something with a clear shape, a few
+  millimetres across. Use a low laser power. These checks need the laser on in
+  Live, as any look at a sample does; nothing here asks for more light than
+  that.
+- Open the Volume Viewer (View > Open Volume Viewer) before you press Live.
+
+Do them in this order. The first one decides whether the rest is worth doing.
+
+1. **The Live frame rate, with the viewer closed and open.** This is the gate:
+   the viewer must not slow Live down.
+   - Close the Volume Viewer. Press Live, wait a minute without touching
+     anything, stop Live. mesoSPIM's log now has a line
+     `Camera: Finished Live Mode: Framerate: ...`. Note the number.
+   - Open the Volume Viewer. Do the same again, with the same exposure time, and
+     once more while you drive the stage slowly through the sample.
+   - The three numbers should agree to within a few per cent. If the rate is
+     lower with the viewer open, stop here and report the three numbers, the
+     camera and its frame size.
+2. **The camera's frame is where the stage is.** Press Live. The window goes to
+   Preview. The camera's frame appears with a blue outline, the green badge reads
+   the stage position as mesoSPIM's own window shows it, and the picture is the
+   one in the camera window, the same way up.
+3. **Driving paints a picture.** Step through the depth with the Z buttons, a
+   few hundred micrometres, resting a moment at each step. Switch to 3D: the
+   planes you passed are there as a volume. Move sideways by about half a frame
+   and step through the depth again: the second block lies beside the first, and
+   what they share fits together.
+4. **A preview and an acquisition of the same place coincide.** This is the check
+   that matters most after the frame rate. Without moving the sample, make an
+   acquisition table of one tile around the place you have just previewed and
+   look at it in Preview: its outline (dashed in 2D) should surround what you
+   see. Run it. In Saved, the acquired tile should show the same structures at
+   the same positions and depths as the preview did, to within one voxel of the
+   preview (the grid of the preview: "Keep a plane every" in depth, and the
+   camera's pixel times "Detail" across). Note any shift, with its direction.
+5. **A fast move leaves a gap, not a smear.** In Live, drive the stage quickly
+   across the sample with the joystick, without stopping. Frames taken on the way
+   must not be kept: where you did not stop there is nothing, and where you
+   stopped the picture is in the right place. A frame that is kept in the wrong
+   place is a fault; a gap is not.
+6. **A change of zoom keeps the place.** In Live, change the zoom. While it
+   changes nothing is kept. Afterwards the camera's frame covers a smaller (or
+   larger) area around the same place, and what was painted before stays where it
+   was. Structures seen at both zooms should lie on top of each other.
+7. **Two lasers are two channels.** In Live, switch to another laser. A second
+   row appears under *Channels* with its own colour, the word **now** moves to
+   it, and what the first laser painted stays as it was.
+8. **A rotation begins a new preview.** In Live, rotate the sample. A new, empty
+   preview begins (a new entry marked **Now** in the *Previews* list). The one
+   from before is still in the list and can be looked at with a click. The same
+   should happen when you zero a stage axis.
+9. **Stopping and starting Live.** Stop Live: the preview stays on screen, and
+   **Follow camera** goes. Press Live again: a new, empty preview begins.
+10. **A run takes over.** With a preview on screen, start an acquisition. The
+    window goes to Acquiring and shows the run. When it has ended the window is
+    in Saved. Choose Preview on the switch: the preview from before the run is
+    still there.
+11. **Previews survive a restart.** Close mesoSPIM with File > Exit. Look into
+    the preview folder: one folder for each preview, named by its start time,
+    with `preview.json` and one `.zarr` folder for each laser. Rename one of
+    these folders and name it back: Windows allows that only if no file in it is
+    still open. Start mesoSPIM again, open the viewer, choose Preview: the
+    earlier previews are listed, and a click shows one.
+12. **The disk limit.** In the *Previews* box press **Change** and set the limit
+    to 1 GB. Make a few previews until the list takes more than that: the oldest
+    one must disappear from the list and from the folder, and the one being made
+    must stay. Then explore until the preview being made reaches the limit by
+    itself: it must stop adding and say so on the picture, in a sentence, while
+    the camera's frame is still shown. Set the limit back afterwards.
+13. **A folder that cannot be written.** Close mesoSPIM, name a folder in
+    `preview_folder` that does not exist on a drive that does not exist (`Q:/`),
+    start mesoSPIM and press Live: Preview must show the camera's frame, keep
+    nothing, and say why on the picture. Put the real folder back.
+14. **How it feels, and for how long.** Leave Live on for half an hour while you
+    work normally. The picture should stay as quick as at the start. Look at the
+    memory of `python.exe` and of `QtWebEngineProcess.exe` in the Task Manager at
+    the start and at the end. In a rehearsal on the benchtop PC both rose slowly,
+    by a few megabytes a minute, without a clear cause; note what you see.
+
+What to send back: the three frame rates of check 1, the shift of check 4 if
+there is one, the memory figures of check 14, and for every check that failed
+what you did and what you saw, with mesoSPIM's log of that session.
 
 ## A prompt for a Claude Code session on the microscope PC
 

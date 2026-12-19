@@ -41,7 +41,7 @@ screen for being the newest; one the operator ticked themselves stays.
 
 **A running acquisition is on screen plane by plane.** mesoSPIM-control hands
 the window the frame its camera window shows, and the stack that is being
-acquired is drawn from those frames, held in memory (`live.py`): the first
+acquired is drawn from those frames, held in memory (`running.py`): the first
 plane is on screen as the camera delivers it, whatever the run is saved as.
 When the stack is complete on disk the tile there takes its place. (What is on
 disk *during* a stack is not a picture yet: the writers save 64 planes at a
@@ -51,15 +51,42 @@ camera's frames -- the window started on its own, watching a folder another
 program writes -- a tile fills in slab by slab, and zoomed far out about when
 it is finished. `demo --live --from-disk` shows the difference.)
 
-**Live.** While the microscope acquires, the view sits on the newest plane,
-and the *Live* button at the top left says so. Stepping through depth or time
-by hand leaves the view where the operator put it and turns the button into
-*Back to live*.
+**Three modes.** The window is always in one of them, and the switch at the
+top of the panel says which. *Acquiring* holds the run in progress and nothing
+else; *Saved* holds everything on disk; *Preview* is on the switch and not
+built yet. The window goes to Acquiring when a run starts and to Saved when it
+ends, and the operator can choose a mode by hand. `Library` keeps one list of
+acquisitions all the same. A mode only decides which of them are listed and
+drawn: one that is drawn but belongs to another mode is taken off the picture
+and remembered, and put back when the window returns to its mode. A run that
+is off the picture is still followed, so it is complete when the operator
+comes back to it. Changing the mode leaves the view where it is: the page
+notes the view in micrometres before the picture changes and goes back to it
+once the new picture is up (`main.js`, `camera.js`).
+
+**Follow camera.** While the microscope acquires, the view sits on the newest
+plane, and the *Follow camera* button at the top left says so. Stepping
+through depth or time by hand leaves the view where the operator put it and
+turns the button into *Back to camera*. Beside it a badge says *Acquiring*,
+and the tile and plane the microscope is on.
 
 **Fit.** Until the operator pans or zooms, the view frames everything shown,
 again after every tile that lands. After that it is theirs, and a *Fit* button
 appears beside the 2D/3D switch. The two are independent: zooming into the
 tile being acquired does not stop the planes from coming.
+
+**A box and outlines to find one's way.** A volume on a black ground gives the
+eye little to hold on to. So the picture carries a thin box around everything
+shown, the outline of every tile, and during a run a blue outline around the
+newest plane. `Library` works them out from the same positions the panel's map
+is drawn from, and `Viewer.aids` hands them to the page. In 3D the engine draws
+them as one annotation layer, in the space of the data, so that they turn and
+zoom with it; the tile outlines lie on the floor of the box. That layer is the
+page's own (`aids.js`): it is made once and then only its lines change, it is
+not one of Python's layers, and the panel does not list it. In 2D the same
+aids are flat outlines over the picture (`tilemap.js`), where a tile that is
+still to be acquired can be dashed. The engine cannot draw dashed lines, so in
+3D such a tile is dim instead.
 
 **Contrast that sets itself.** A channel whose contrast nobody has set -- not
 the store, not the operator -- is on *Auto*: its window follows the histogram
@@ -133,7 +160,7 @@ So nothing is rebuilt:
 - **A finished stack is handed over, not swapped.** The tile on disk is kept
   from the page while its stack is shown from memory, so the two are never
   drawn on top of each other; once the stack is whole on disk its files are
-  named as landed, and the preview goes only when the tile's own picture is up.
+  named as landed, and the copy in memory goes only when the tile's own picture is up.
 
 ## What it keeps from the ZMART viewer, and what it leaves out
 
@@ -356,7 +383,7 @@ frames kept in memory are let go (`Library._open_from_files`).
   a registered overlap.
 - **Several channels in one TIFF file are not read**; one file per channel is,
   which is how mesoSPIM saves.
-- **The live preview is a thinned-out copy**: at most 512 voxels across and
+- **The running stack is a thinned-out copy**: at most 512 voxels across and
   256 planes deep. It is for watching the run; the tile on disk replaces it.
 - **Following from disk alone is as coarse as the writer's slabs** (see "What
   the window does").
@@ -371,18 +398,22 @@ Python                                    the page (source/)
 Viewer.add / remove / set_layout  --->    GET /api/state?since=N&events=M&follow=K   (waits)
   describes each channel as a               brings the layers into line in place
   neuroglancer layer (state.py)             (layers.js)
-Viewer.landed / preview_landed    --->      events: files that landed; exactly their
+Viewer.landed / running_landed    --->      events: files that landed; exactly their
                                             chunks are read again (engine/)
 Viewer.look_at_newest             --->      where the newest plane is (camera.js)
 Viewer.look_at / fit              --->      camera, applied once the sources settled
 Viewer.offer                      --->      the panel's list of acquisitions
+Viewer.modes                      --->      the mode on screen, for the switch
+Viewer.stage / aids               --->      where the camera looks (the maps), and the box and
+                                            outlines in the picture (aids.js, tilemap.js)
 Viewer.say                        --->      a message on the picture
 Viewer.position, on_view          <---    POST /api/view   (camera, debounced)
 Viewer.on_pick                    <---    POST /api/pick   (a double-click)
 Viewer.on_show, on_remove         <---    POST /api/show, /api/remove (the list)
 Viewer.on_open                    <---    POST /api/open   (the list's folder button)
+Viewer.on_mode                    <---    POST /api/mode   (the switch: Preview, Acquiring, Saved)
                                           GET  /data/<key>/...   (store bytes)
-                                          GET  /live/<name>/...  (a stack held in memory)
+                                          GET  /running/<name>/... (a stack held in memory)
 ```
 
 Python:
@@ -397,14 +428,23 @@ Python:
   byte ranges and ETags (sharded zarr v3 needs ranges), stacks held in memory,
   and the scene. The scene is state with a version; files that landed are
   events in a short numbered log; where the newest plane is travels beside
-  both, so a new plane costs a few bytes.
+  both, so a new plane costs a few bytes. So do the camera's place and the
+  orientation aids.
 - `viewer.py` is the API.
 - `memory.py` suggests how much image data the page may keep at hand, from
   the computer's memory and from the graphics card the page says it draws on.
 - `landing.py` answers "which files of this store are new?" cheaply, once a
   second, and turns the answer into how many planes of each stack are complete.
-- `live.py` is the stack being acquired, held in memory and read by the page
+- `running.py` is the stack being acquired, held in memory and read by the page
   as a small zarr store.
+- `preview.py` is the Preview mode without the window: the picture built from
+  the camera's frames while mesoSPIM's Live is on. `PreviewStore` is one
+  laser's image data, read by the page from memory and saved to disk block by
+  block; `Preview` is one preview with its folder and `preview.json`;
+  `PreviewFolder` is the folder of all previews with its limit; and `Previews`
+  decides which frames are kept, writes to disk in a thread of its own, and
+  keeps the list. Tested without Qt. `specimen.py` is a made-up specimen for
+  rehearsing it (`python -m mesoSPIM.src.mesospim_viewer.demo --preview`).
 - `watch.py` is the window without the window: `Library` holds the list of
   acquisitions and keeps a viewer in line with it and with the disk. Tested
   without Qt.
@@ -428,7 +468,9 @@ The page:
 - `tilemap.js` is the map of an acquisition's tiles in the panel, the boxes
   drawn around a tile on the picture, and what the operator points at and
   clicks in the picture. `camera.js` converts between the picture's pixels and
-  micrometres for it.
+  micrometres for it. It also draws the orientation aids over the flat view.
+- `aids.js` draws the orientation aids in the volume view: one annotation
+  layer of the engine, kept up to date in place.
 
 Positions and picks are spoken in **micrometres** (seconds for `t`) by axis
 name, whatever unit a store was written in.

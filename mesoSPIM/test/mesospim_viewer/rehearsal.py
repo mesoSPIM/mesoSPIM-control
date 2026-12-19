@@ -3,7 +3,7 @@
 The automatic tests draw in a browser that the test tool brings along. This script
 opens the Volume Viewer window itself, as mesoSPIM does, on the PC's own screen and
 graphics card, and goes through what an operator would: a saved acquisition, a run
-followed live, a time lapse, 2D and 3D, a large acquisition, runs saved as TIFF and
+followed as it is acquired, a time lapse, 2D and 3D, a large acquisition, runs saved as TIFF and
 HDF5. After each step it says whether it passed, and at the end how long a frame
 takes on this PC and how much memory the viewer could be given.
 
@@ -129,6 +129,39 @@ COUNT = """(() => {
 })()"""
 
 
+# Counts what happens to the blocks of a preview that the page holds, from now on. A block
+# that is read again is taken out and put back by the engine: in one go when the old copy
+# is kept until the new one is there (`replaced`), or gone for a moment and then back, with
+# the plane black in between (`blank`). A block that goes and does not come back was let
+# go because the view has left it (`let_go`), which nobody sees.
+WATCH_BLOCKS = """(() => {
+  window.__blocks = window.__blocks || { replaced: 0, blank: 0, let_go: 0 };
+  for (const source of window.viewer.chunkManager.memoize.map.values()) {
+    const url = source && source.parameters && source.parameters.url;
+    if (typeof url !== 'string' || !url.includes('/running/preview-') || source.__watched) continue;
+    source.__watched = true;
+    const gone = new Map();
+    const take = source.deleteChunk.bind(source), put = source.addChunk.bind(source);
+    source.deleteChunk = (key) => {
+      take(key);
+      Promise.resolve().then(() => {
+        if (source.chunks.has(key)) { window.__blocks.replaced += 1; return; }
+        window.__blocks.let_go += 1;
+        gone.set(key, performance.now());
+      });
+    };
+    source.addChunk = (key, chunk) => {
+      const since = gone.get(key);
+      if (since !== undefined) {
+        gone.delete(key);
+        if (performance.now() - since < 2000) { window.__blocks.blank += 1; window.__blocks.let_go -= 1; }
+      }
+      put(key, chunk);
+    };
+  }
+  return true;
+})()"""
+
 class Rehearsal:
     def __init__(self, folder: Path, tiles: int) -> None:
         from mesoSPIM.src.mesospim_viewer.viewer import _qt
@@ -218,6 +251,10 @@ class Rehearsal:
         print(f"  {'PASS' if ok else 'FAIL'}  {name}: {detail}", flush=True)
 
     def show_only(self, name: str) -> None:
+        # An acquisition on disk is looked at in Saved. After a run that the window only
+        # saw growing on disk, it stays in Acquiring for some seconds after the last
+        # file landed: nobody told it that the run was over. So this waits for Saved.
+        self.until(lambda: self.window.library.mode, lambda mode: mode == "saved", 45)
         self.window.library.show(name, True, only=True)
         self.window.viewer.fit()
         self.spin(1.0)
@@ -253,7 +290,8 @@ class Rehearsal:
             acquisition = self.data / f"written_{name}.ome.zarr"
             acquisition.mkdir()
             (acquisition / "zarr.json").write_text('{"zarr_format": 3, "node_type": "group", "attributes": {}}')
-            _a_tile_from_the_writer(acquisition / TILE.format(0), shards=shards)
+            # The writer saves one store per tile and channel, straight into the acquisition's folder.
+            _a_tile_from_the_writer(acquisition, shards=shards)
             self.until(self.state, lambda s, n=f"written_{name}": n in s.get("listed", []), 60)
             self.show_only(f"written_{name}")
             lit = self.until(self.lit, lambda n: n > 100, 60)
@@ -359,6 +397,15 @@ class Rehearsal:
         self.show_only("saved")
         self.until(self.lit, lambda n: n > 200, 30)
         told = []
+        # The very first movement after the window has opened is slow in the window's
+        # browser, for about three seconds, and every later one is not (measured on the
+        # benchtop PC, 2026-12-18: two frames a second, then thirty; the cause is not
+        # known). It is measured and said on its own, so that it is not taken for how
+        # the picture moves.
+        first = self.frames("pan")
+        if not first:
+            return False, "panning drew no frames"
+        self.first_move = first
         for kind, said in (("pan", "panning"), ("zoom", "zooming")):
             got = self.frames(kind)
             if not got:
@@ -366,6 +413,7 @@ class Rehearsal:
             told.append((said, got))
         self.click('.segmented.view button[data-layout="3d"]')
         self.until(self.lit, lambda n: n > 200, 60)
+        self.frames("turn")  # the first turn, likewise
         got = self.frames("turn")
         self.click('.segmented.view button[data-layout="xy"]')
         if got:
@@ -373,6 +421,7 @@ class Rehearsal:
         self.moved = told
         worst = max(got["worst"] for _, got in told)
         detail = "; ".join(f"{said}: a frame every {got['median']:.0f} ms (slowest {got['worst']:.0f} ms)" for said, got in told)
+        detail += f"; the first move after the window opened: a frame every {first['median']:.0f} ms"
         return worst < 1500, detail
 
     def the_map(self):
@@ -493,6 +542,74 @@ class Rehearsal:
             told.append(f"{kind} opened, two tiles in two channels" if good else f"{kind} NOT shown: {seen.get('errors') or seen.get('sources')}")
         return ok, "; ".join(told)
 
+    def a_preview(self):
+        """Live, with a pretend stage driven through a made-up specimen: the window goes
+        to Preview, the camera's frame is drawn where the stage is, planes are kept as
+        the stage steps through the depth, and a block that is written again never
+        leaves the picture blank in between. The preview is saved as it is made: it
+        must be found again as after a restart, and no file of it may be left open."""
+        from mesoSPIM.src.mesospim_viewer import demo
+        from mesoSPIM.src.mesospim_viewer.preview import Previews, Settings
+
+        window = self.window
+        saved_in = self.folder / "previews"
+        previews = Previews(Settings(plane_um=demo.PREVIEW_DEPTHS[2]), folder=saved_in)
+        window.use_previews(previews)
+        done = threading.Event()
+        feed = demo._PreviewFeed(previews, window)
+        previews.live_began()
+        driver = threading.Thread(target=lambda: demo.explore(feed, laps=None, stop=done.is_set), daemon=True)
+        driver.start()
+        try:
+            mode = self.until(lambda: window.library.mode, lambda found: found == "preview", 20)
+            lit = self.until(self.lit, lambda n: n > 100, 40)
+            began = time.monotonic()
+            while time.monotonic() - began < 25:  # the first place, most of the way through its depths
+                self.js(WATCH_BLOCKS)  # again and again: a store that grows is another source
+                self.spin(1.0)
+            blocks = json.loads(self.js("JSON.stringify(window.__blocks || {})") or "{}")
+            badge = self.js("(() => { const s = document.getElementById('status'); return s && !s.hidden ? s.textContent : ''; })()") or ""
+            still = self.lit()
+        finally:
+            done.set()
+            driver.join(5)
+            feed.end()
+        self.preview = {"kept": previews.kept, "passed_over": previews.passed_over, "blocks": blocks}
+        stayed = self.until(lambda: window.library.mode, lambda found: found == "preview", 5) == "preview"
+        # Back to what is on disk, for the checks that follow.
+        window.library.choose("saved")
+        # On disk: all of it written within a few seconds of closing, found again as
+        # mesoSPIM would find it at its next start, and no file held open. (On Windows
+        # a folder cannot be renamed while a file in it is open.)
+        made = previews.current
+        written = previews.close()
+        again = Previews(folder=saved_in)
+        found = [one for one in again.listing() if made is not None and one["name"] == made.name]
+        on_disk = found[0]["bytes"] if found else 0
+        free = False
+        if made is not None and made.folder is not None:
+            moved = made.folder.with_name(made.folder.name + "_moved")
+            try:
+                os.rename(made.folder, moved)
+                os.rename(moved, made.folder)
+                free = True
+            except OSError:
+                free = False
+        again.close()
+        ok = (
+            mode == "preview" and lit > 100 and still > 100 and badge.startswith("Preview") and stayed
+            and previews.kept >= 15 and blocks.get("replaced", 0) > 0 and blocks.get("blank", 1) == 0
+            and written and bool(found) and on_disk > 0 and free
+        )
+        return ok, (
+            f"the window {'went' if mode == 'preview' else 'did NOT go'} to Preview and {'stayed' if stayed else 'did NOT stay'} "
+            f"there when Live stopped; {previews.kept} planes kept in 25 s, {previews.passed_over} frames passed over; "
+            f"{blocks.get('replaced', 0)} blocks were read again while on screen, {blocks.get('blank', '?')} of them left the picture blank; "
+            f"on disk it was {'written out' if written else 'NOT written out in time'}, "
+            f"{f'found again with {on_disk / 1e6:.0f} MB' if found else 'NOT found again'}, "
+            f"and {'no file was' if free else 'a file WAS'} left open"
+        )
+
     def resizing_and_closing(self):
         # The limits as they are now: the one for the graphics card is chosen only once the
         # page has said which card it draws on, after the first check read them.
@@ -519,13 +636,14 @@ class Rehearsal:
             ("The window opens and the page starts", self.the_window),
             ("A saved acquisition is drawn, with its map and sliders", self.a_saved_acquisition),
             ("Data from the microscope's own writer", self.the_writers_own_data),
-            ("A run is followed live and handed over to the tiles on disk", self.a_live_run),
+            ("A run is followed as it is acquired and handed over to the tiles on disk", self.a_live_run),
             ("A time lapse: the tiles keep their picture as time points arrive", self.a_time_lapse),
             ("2D to 3D and back, twice", self.two_and_three_dimensions),
             ("Moving, zooming and turning", self.how_it_moves),
             ("The map takes the view to a tile", self.the_map),
             (f"A large acquisition of {self.many} tiles and its overview", self.a_large_acquisition),
             ("Runs saved as TIFF and HDF5 open from their files", self.runs_saved_as_files),
+            ("A preview is painted while a pretend stage is driven in Live", self.a_preview),
             ("Resizing, and closing the window", self.resizing_and_closing),
         ):
             self.check(name, work)
@@ -610,6 +728,9 @@ def main(argv: list[str] | None = None) -> int:
         lines.append("How it moves on this PC (a frame every 17 ms is as smooth as a 60 Hz screen shows; above 50 ms it feels slow):")
         for said, got in getattr(rehearsal, "moved", []):
             lines.append(f"    {said}: a frame every {got['median']:.0f} ms, one in twenty slower than {got['slow']:.0f} ms, the slowest {got['worst']:.0f} ms")
+        first = getattr(rehearsal, "first_move", None)
+        if first:
+            lines.append(f"    the very first move after the window opened, for about three seconds: a frame every {first['median']:.0f} ms")
         lines.append("")
         lines.extend(memory_advice(about))
         lines.append("")

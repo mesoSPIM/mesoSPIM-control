@@ -18,7 +18,7 @@ import time
 import numpy as np
 import pytest
 
-from mesoSPIM.src.mesospim_viewer import Channel, Library, PreviewStack, Stack, read_store
+from mesoSPIM.src.mesospim_viewer import Channel, Library, RunningStack, Stack, read_store
 from mesoSPIM.src.mesospim_viewer.demo import write_tile
 
 from .conftest import CONTRAST, METADATA, PICTURE, WHERE
@@ -265,6 +265,40 @@ def test_the_memory_the_viewer_may_use_reaches_the_engine_and_stays(pages, viewe
     assert other.evaluate(limits) == [1_000_000_000, 2_000_000_000]
     with pytest.raises(ValueError, match="positive"):
         viewers(gpu_memory_mb=0)
+
+
+def test_every_answer_to_what_the_page_reports_is_read_to_its_end(pages, viewers, tiles):
+    """The page tells Python where its view is with every move. A browser keeps the
+    buffers of an answer that nobody read until it tidies its memory. With the answers
+    left unread the Volume Viewer window grew by megabytes a minute for as long as the
+    view kept moving: while a run or a preview was followed, or the planes stepped through."""
+    view = viewers()
+    view.add(tiles[0], layer="overview")
+    page, errors = pages.open(view.start())
+    pages.drawn(page, layers=2)
+    # From here on every answer the page is given is noted, to be asked later whether it was read.
+    page.evaluate("""() => {
+      window.__answers = [];
+      const stock = window.fetch.bind(window);
+      window.fetch = (...given) => stock(...given).then((answer) => {
+        window.__answers.push([String(given[0]), given[1]?.method ?? 'GET', answer]);
+        return answer;
+      });
+    }""")
+    moved = []
+    view.on_view(moved.append)
+    for step in range(6):
+        page.evaluate("""(step) => { const n = window.viewer.navigationState;
+          const at = Float32Array.from(n.position.value); at[0] += step + 1; n.position.value = at; }""", step)
+        time.sleep(0.3)
+    assert until(lambda: len(moved), lambda count: count >= 2) >= 2, "the moves were reported"
+    reports = until(
+        lambda: page.evaluate("() => window.__answers.filter((one) => one[1] === 'POST').map((one) => [one[0], one[2].bodyUsed])"),
+        lambda seen: len(seen) >= 2 and all(used for _, used in seen),
+    )
+    assert len(reports) >= 2 and all(route == "/api/view" for route, _ in reports)
+    assert all(used for _, used in reports), f"an answer was left unread: {reports}"
+    assert not errors, errors
 
 
 def test_a_viewer_left_to_choose_asks_the_page_which_graphics_card_it_draws_on(pages, viewers, tiles, monkeypatch):
@@ -566,9 +600,9 @@ def test_replacing_every_layer_in_one_scene_keeps_the_view_on_the_picture(pages,
 # -- following: the view goes to the newest plane, until the operator steps away -----------------------
 
 FOLLOWING = """() => {
-  const live = document.querySelector('#live');
+  const follow = document.querySelector('#follow');
   return { following: window.mesospim.following.value, acquiring: window.mesospim.acquiring.value,
-           button: live.hidden ? null : live.querySelector('.text').textContent };
+           button: follow.hidden ? null : follow.querySelector('.text').textContent };
 }"""
 
 
@@ -586,10 +620,10 @@ def test_the_view_follows_the_newest_plane_until_the_operator_steps_away(pages, 
     pages.drawn(page, layers=2)
     assert page.evaluate(FOLLOWING) == {"following": True, "acquiring": False, "button": None}
 
-    # Python says where the newest plane is: the view goes there, and says it is live.
+    # Python says where the newest plane is: the view goes there, and says that it follows.
     view.look_at_newest(z=50.0, t=1.0)
     assert until(lambda: _plane(page), lambda at: at == {"z": 10, "t": 1}) == {"z": 10, "t": 1}
-    assert page.evaluate(FOLLOWING) == {"following": True, "acquiring": True, "button": "Live"}
+    assert page.evaluate(FOLLOWING) == {"following": True, "acquiring": True, "button": "Follow camera"}
     view.look_at_newest(z=75.0, t=1.0)
     assert until(lambda: _plane(page), lambda at: at["z"] == 15) == {"z": 15, "t": 1}
 
@@ -597,15 +631,15 @@ def test_the_view_follows_the_newest_plane_until_the_operator_steps_away(pages, 
     page.evaluate(
         "() => { const i = document.querySelector('#slider-z input'); i.value = '3'; i.dispatchEvent(new Event('input')); }"
     )
-    assert page.evaluate(FOLLOWING) == {"following": False, "acquiring": True, "button": "Back to live"}
+    assert page.evaluate(FOLLOWING) == {"following": False, "acquiring": True, "button": "Back to camera"}
     view.look_at_newest(z=100.0, t=1.0)
     time.sleep(1.0)
     assert _plane(page) == {"z": 3, "t": 1}, "the planes keep coming, the view stays where it was put"
 
-    # Live takes it back to the newest plane, and it follows again.
-    page.click("#live")
+    # The button takes it back to the newest plane, and it follows again.
+    page.click("#follow")
     assert until(lambda: _plane(page), lambda at: at["z"] == 20) == {"z": 20, "t": 1}
-    assert page.evaluate(FOLLOWING) == {"following": True, "acquiring": True, "button": "Live"}
+    assert page.evaluate(FOLLOWING) == {"following": True, "acquiring": True, "button": "Follow camera"}
     view.look_at_newest(z=105.0, t=2.0)
     assert until(lambda: _plane(page), lambda at: at == {"z": 21, "t": 2}) == {"z": 21, "t": 2}
 
@@ -636,7 +670,7 @@ def test_stepping_through_time_also_ends_following_and_panning_does_not(pages, v
     page.evaluate(
         "() => { const i = document.querySelector('#slider-t input'); i.value = '0'; i.dispatchEvent(new Event('input')); }"
     )
-    assert page.evaluate(FOLLOWING) == {"following": False, "acquiring": True, "button": "Back to live"}
+    assert page.evaluate(FOLLOWING) == {"following": False, "acquiring": True, "button": "Back to camera"}
     # A new run is followed from its start, whatever was done during the last.
     view.look_at_newest()
     until(lambda: page.evaluate(FOLLOWING), lambda seen: not seen["acquiring"])
@@ -654,32 +688,32 @@ def _numbered_frame(z: int, size: int = 64) -> np.ndarray:
     return np.full((size, size), 1000 + 200 * z, np.uint16)
 
 
-def _a_preview(view, planes: int = 12) -> tuple[PreviewStack, str]:
+def _a_running_stack(view, planes: int = 12) -> tuple[RunningStack, str]:
     stack = Stack(
         acquisition="run", channel="488", channels=("488",), planes=planes, frame=(64, 64),
         voxel_um=(5.0, 1.0, 1.0), origin_um=(0.0, 0.0, 0.0),
     )
-    preview = PreviewStack(stack)
-    name = view.add_preview("run", preview, Channel("488", "#ffffff"))
+    running = RunningStack(stack)
+    name = view.add_running("run", running, Channel("488", "#ffffff"))
     view.set_window("run", "488", (0, 5000))
-    return preview, name
+    return running, name
 
 
-def test_a_preview_fed_plane_by_plane_is_drawn_and_never_blinks_between_planes(pages, viewers):
+def test_a_running_stack_fed_plane_by_plane_is_drawn_and_never_blinks_between_planes(pages, viewers):
     """Following a stack as the camera delivers it: each new plane is announced
     with the chunk that holds it, and the view steps there only once that chunk
     can be drawn. Sampled a few times a plane, the middle of the picture always
     shows the plane the view is on: never the black of a plane not loaded yet."""
     view = viewers(ui="simple")
-    preview, name = _a_preview(view)
+    running, name = _a_running_stack(view)
     view.fit()
     page, errors = pages.open(view.start(), width=1100, height=700)
     pages.drawn(page, layers=1)
     made = pages.layer_objects(page)
     seen = []
     for z in range(12):
-        view.preview_landed(name, preview.add(z, _numbered_frame(z)))
-        view.look_at_newest(z=preview.newest_um, t=0.0, preview=name, chunk=[0, 0, z, 0, 0])
+        view.running_landed(name, running.add(z, _numbered_frame(z)))
+        view.look_at_newest(z=running.newest_um, t=0.0, running=name, chunk=[0, 0, z, 0, 0])
         deadline = time.time() + 0.6
         while time.time() < deadline:
             at, value = _plane(page)["z"], page.evaluate(READ_MIDDLE, 5000)
@@ -698,11 +732,11 @@ def test_a_preview_fed_plane_by_plane_is_drawn_and_never_blinks_between_planes(p
     wrong = [(at, value) for at, value in drawn if abs(value - (1000 + 200 * at)) > 60]
     assert wrong == [], f"planes on screen that were not drawn (plane, value): {wrong}"
     assert pages.layer_objects(page) == made
-    assert all(path.startswith(f"live/{name}/") for path in pages.asked(page))
+    assert all(path.startswith(f"running/{name}/") for path in pages.asked(page))
     assert not errors, errors
 
 
-def test_a_finished_stack_is_handed_from_its_preview_to_the_tile_without_a_gap(pages, viewers, tmp_path):
+def test_a_finished_stack_is_handed_from_its_running_stack_to_the_tile_without_a_gap(pages, viewers, tmp_path):
     tile = write_tile(tmp_path / "tile.ome.zarr", origin_um=(0, 0, 0), seed=1)
     view = viewers(ui="simple")
     view.add(tile, layer="run")
@@ -713,34 +747,34 @@ def test_a_finished_stack_is_handed_from_its_preview_to_the_tile_without_a_gap(p
         acquisition="run", channel="488", channels=("488", "561"), planes=24, frame=(160, 160),
         voxel_um=(5.0, 1.0, 1.0), origin_um=(0.0, 0.0, 0.0),
     )
-    preview = PreviewStack(stack)
-    name = view.add_preview("run", preview, Channel("488"))
+    running = RunningStack(stack)
+    name = view.add_running("run", running, Channel("488"))
     for z in range(24):
-        view.preview_landed(name, preview.add(z, np.full((160, 160), 9000, np.uint16)))
+        view.running_landed(name, running.add(z, np.full((160, 160), 9000, np.uint16)))
     view.fit()
     page, errors = pages.open(view.start(), width=1100, height=700)
     pages.drawn(page, layers=2)
     made = pages.layer_objects(page)
     assert page.evaluate(SOURCES) == [2, 1]
-    assert pages.chunks_read(page) and all(path.startswith(f"live/{name}/") for path in pages.chunks_read(page))
+    assert pages.chunks_read(page) and all(path.startswith(f"running/{name}/") for path in pages.chunks_read(page))
     lit = page.evaluate(PICTURE)["lit"]
-    assert lit > 20_000, "the preview is on screen"
+    assert lit > 20_000, "the running stack is on screen"
 
-    # The stack is whole on disk: its files are let through and named, and the preview retired.
+    # The stack is whole on disk: its files are let through and named, and the running stack retired.
     view.guard(tile, None)
     view.landed(tile)
-    view.retire_preview(name)
+    view.retire_running(name)
     samples = []
     deadline = time.time() + 15
     while time.time() < deadline and page.evaluate(SOURCES) != [1, 1]:
         samples.append(page.evaluate(PICTURE)["lit"])
         time.sleep(0.1)
-    assert page.evaluate(SOURCES) == [1, 1], "the page lets the preview go once the tile is drawn"
+    assert page.evaluate(SOURCES) == [1, 1], "the page lets the running stack go once the tile is drawn"
     samples.append(page.evaluate(PICTURE)["lit"])
     assert min(samples) > 5000, f"the stack dropped out of the picture during the hand-over: {samples}"
     assert any(path.startswith("data/0/") for path in pages.chunks_read(page))
-    # Python lets the preview's memory go a while later: nothing changes on screen.
-    view.remove_preview(name)
+    # Python lets the running stack's memory go a while later: nothing changes on screen.
+    view.remove_running(name)
     time.sleep(1.0)
     pages.drawn(page, layers=2, sources=1)
     assert pages.layer_objects(page) == made

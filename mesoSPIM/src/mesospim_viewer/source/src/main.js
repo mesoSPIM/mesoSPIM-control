@@ -38,6 +38,7 @@ import {
   fitEverything,
   following,
   followAgain,
+  forgetFollowingPause,
   framing,
   globalSpace,
   KEEP_CLEAR,
@@ -45,14 +46,19 @@ import {
   setLayout,
   goToNewest,
   moveTo,
+  pauseFollowing,
+  rememberView,
+  restoreView,
+  setFitBox,
   setNewest,
   toFirstTimePoint,
   watchOperator,
 } from "./camera.js";
 import { autoStep, isAuto, operatorMoved, setAuto, watchContrast } from "./contrast.js";
-import { landed, landedAnywhere } from "./engine/landed.js";
+import { changed, changedIn, landed, landedAnywhere } from "./engine/landed.js";
 import { applyLayers, timePoints, watchRetiring } from "./layers.js";
 import { overviewRules, watchOverviews } from "./overview.js";
+import { orientationAids } from "./aids.js";
 import { mountPanel } from "./panel.js";
 import "./page.css";
 
@@ -61,22 +67,44 @@ const RETRY_MS = 1000;
 const SETTLE_MS = 100;
 const SETTLE_LIMIT_MS = 30_000;
 const REPORT_MS = 150;
+// How long a view noted at a change of mode waits for the picture to be replaced.
+const KEEP_VIEW_MS = 5000;
 
 // -- talking to Python ---------------------------------------------------------
 
 async function fetchState(held, wait) {
   const query = `since=${held.version}&events=${held.sequence}&follow=${held.follow}&stage=${held.stage ?? -1}&wait=${wait}`;
   const response = await fetch(`/api/state?${query}`);
-  if (!response.ok) throw new Error(`state: ${response.status}`);
+  if (!response.ok) {
+    await response.text().catch(() => undefined); // read to its end all the same (see post)
+    throw new Error(`state: ${response.status}`);
+  }
   return response.json();
 }
 
+/**
+ * Report something to Python. Resolves to `{ ok, status, json() }`, or to undefined
+ * when Python did not answer.
+ *
+ * The answer is always read to its end, also when nobody wants it. A browser keeps
+ * the buffers of an answer that was not read until it tidies its memory, which it
+ * rarely does for a page that makes as little rubbish as this one. The view's place
+ * is reported with every move, so the window's page grew by about 2.5 MB a minute
+ * while a preview or a run was followed, and by 8 MB a minute while the planes were
+ * stepped through, for as long as that went on (measured in the Volume Viewer
+ * window, 2026-12-18).
+ */
 export function post(route, payload) {
   return fetch(route, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload ?? {}),
-  }).catch(() => undefined);
+  })
+    .then(async (response) => {
+      const text = await response.text();
+      return { ok: response.ok, status: response.status, json: async () => JSON.parse(text) };
+    })
+    .catch(() => undefined);
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -304,7 +332,7 @@ const acquisitionsOf = (layers) => new Set(layers.map((layer) => layer._acquisit
 
 // -- keeping up with Python ----------------------------------------------------
 
-function applyScene(viewer, answer, seen) {
+function applyScene(viewer, answer, seen, aids) {
   const state = answer.state ?? {};
   viewer.panel?.setUi(answer.ui ?? {});
   viewer.panel?.setAcquisitions(answer.acquisitions ?? []);
@@ -315,9 +343,30 @@ function applyScene(viewer, answer, seen) {
     if (layoutOf(viewer) !== state.layout) setLayout(viewer, state.layout);
     seen.layout = state.layout;
   }
+  // The operator, or the microscope, has changed the mode (Preview, Acquiring, Saved):
+  // another set of acquisitions is drawn, but the view stays where it is. Where it is
+  // is noted now, in micrometres, while the old picture's axes are still there. (Python
+  // says the new mode before it changes the picture.) The note is used once the
+  // acquisitions that were on the picture have gone and others are up. If the picture
+  // is not replaced after all, because the run that has just ended simply stays on
+  // screen, the note runs out.
+  const mode = answer.ui?.modes?.mode ?? null;
+  if (mode !== null && seen.mode !== null && mode !== seen.mode) {
+    const noted = rememberView(viewer);
+    if (noted !== null) seen.keep = { ...noted, had: new Set(seen.shown), until: performance.now() + KEEP_VIEW_MS };
+  }
+  if (mode !== null) seen.mode = mode;
+  fitToExplored(viewer, seen);
+  // A run that goes on while another mode is on screen comes back as it was left:
+  // followed, or where the operator had put the view.
+  if (answer.ui?.modes?.microscope === "acquiring" && mode !== "acquiring") pauseFollowing();
+  else if (answer.ui?.modes?.microscope !== "acquiring") forgetFollowingPause();
   framing.busy += 1;
   applyLayers(viewer, state.layers ?? [], (left) => {
-    if (left === 0 && (state.layers ?? []).length > 0) {
+    // With no picture left, the box and outlines go too: whatever comes next brings
+    // axes of its own, and they are drawn again against those.
+    if (left === 0) aids.drop();
+    if (left === 0 && (state.layers ?? []).length > 0 && !seen.keep) {
       // Nothing of the old picture stays: the engine's space is empty now, and
       // the new picture gets a fresh one, with the view in its middle and
       // framing everything. (Left alone, the engine would keep the old
@@ -327,11 +376,14 @@ function applyScene(viewer, answer, seen) {
     }
     setDimensions(viewer, state.dimensions);
   });
+  aids.sync();
   const camera = answer.cameraVersion !== seen.cameraVersion ? answer.camera ?? {} : null;
   seen.cameraVersion = answer.cameraVersion;
   // A fit Python asked for is kept until it can be done: the sources it is
   // meant for may arrive with a later scene.
   if (camera?.fit) seen.fit = true;
+  // A fit Python asks for (a new run begins) wins over a view kept across a mode change.
+  if (camera?.fit || camera?.position) seen.keep = null;
   const acquisitions = acquisitionsOf(state.layers ?? []);
   const opened = [...acquisitions].some((name) => !seen.shown.has(name));
   seen.shown = acquisitions;
@@ -348,7 +400,17 @@ function applyScene(viewer, answer, seen) {
       if (opened) toFirstTimePoint(viewer);
       if (camera?.position) moveTo(viewer, camera.position);
       if (turn !== seen.turn) return; // a later scene is on its way: it does the framing
-      if (seen.fit || seen.fresh || (!camera?.position && framing.value)) {
+      // Replaced: other acquisitions are up, and none of those that were.
+      const replaced = seen.keep && acquisitions.size > 0 && ![...acquisitions].some((name) => seen.keep.had.has(name));
+      if (seen.keep && !replaced && performance.now() > seen.keep.until) seen.keep = null;
+      if (replaced) {
+        // The picture of the new mode is up: the view goes back to where it was, and is
+        // the operator's from here on. Fit is offered, as after any move of theirs.
+        if (restoreView(viewer, seen.keep)) {
+          seen.keep = null;
+          seen.fresh = false;
+        }
+      } else if (seen.fit || seen.fresh || (!camera?.position && framing.value)) {
         if (fitEverything(viewer)) {
           seen.fit = false;
           seen.fresh = false;
@@ -361,29 +423,66 @@ function applyScene(viewer, answer, seen) {
   });
 }
 
-async function follow(viewer, first) {
+/**
+ * In Preview, Fit frames what has been explored, which is the box Python draws around
+ * the whole: the store of a preview says it is larger than what was written into it.
+ * A view that still frames everything is fitted again when that box grows. In the
+ * other modes Fit frames everything shown, as the engine measures it.
+ */
+function fitToExplored(viewer, seen) {
+  const box = seen.mode === "preview" ? seen.box : null;
+  const text = JSON.stringify(box);
+  if (text === seen.fitted) return;
+  seen.fitted = text;
+  setFitBox(box);
+  if (box !== null && framing.value && framing.busy === 0) fitEverything(viewer);
+}
+
+/** The page fell behind the log of events, so it does not know which files landed or
+ * were written again meanwhile. It reads again whatever it found missing, and of a
+ * preview, whose blocks are written again and again, every block. */
+function catchUp(viewer) {
+  landedAnywhere(viewer);
+  changedIn(viewer, "running/preview-");
+}
+
+async function follow(viewer, first, aids) {
   const held = { version: -1, sequence: -1, follow: -1, stage: 0 };
-  const seen = { cameraVersion: first?.cameraVersion ?? 0, shown: new Set(), turn: 0, layout: null, fit: false, fresh: false };
+  const seen = {
+    cameraVersion: first?.cameraVersion ?? 0, shown: new Set(), turn: 0, layout: null, fit: false, fresh: false,
+    mode: null, // the mode the window was last said to be in
+    box: null, // the box Python last drew around the whole, in micrometres
+    fitted: "", // ...and the one Fit last framed in Preview, as text, to tell a change
+    keep: null, // the view to go back to once the picture of a new mode is up
+  };
   let answer = first;
   for (;;) {
     if (answer) {
-      if (answer.state && answer.version !== held.version) applyScene(viewer, answer, seen);
+      if (answer.state && answer.version !== held.version) applyScene(viewer, answer, seen, aids);
       held.version = answer.version;
       // A page that fell behind the log of events reads again whatever it found missing.
-      if (answer.resync) landedAnywhere(viewer);
+      if (answer.resync) catchUp(viewer);
       for (const event of answer.events ?? []) {
         if (event.type === "landed") landed(viewer, event.store, event.files);
+        else if (event.type === "changed") changed(viewer, event.store, event.files);
       }
       held.sequence = answer.sequence ?? held.sequence;
       const count = answer.follow?.count ?? 0;
       if (count !== held.follow) {
         held.follow = count;
         setNewest(viewer, answer.follow);
+        // With it, how far the run has got: the panel says it in words.
+        viewer.panel?.setProgress?.(answer.follow?.progress ?? null);
       }
-      // Where the microscope's camera looks, beside the scene: drawn on the maps.
+      // Where the microscope's camera looks, beside the scene: drawn on the maps. With
+      // it come the box and outlines drawn in the picture: by the engine in the
+      // volume view (aids.js), and over the flat view by the panel (tilemap.js).
       if (answer.stage && answer.stage.count !== held.stage) {
         held.stage = answer.stage.count;
         viewer.panel?.setStage?.(answer.stage);
+        aids.set(answer.stage.aids ?? null);
+        seen.box = answer.stage.aids?.box ?? null;
+        fitToExplored(viewer, seen);
       }
     }
     try {
@@ -409,7 +508,7 @@ async function main() {
     Object.assign(KEEP_CLEAR, { top: 48, bottom: 56 });
     viewer.panel = mountPanel(viewer, {
       fit: () => fitEverything(viewer),
-      live: () => followAgain(viewer),
+      follow: () => followAgain(viewer),
       framing,
       following,
       acquiring,
@@ -418,6 +517,7 @@ async function main() {
     });
   }
   bindReports(viewer);
+  const aids = orientationAids(viewer);
   watchOperator(viewer);
   watchRetiring(viewer);
   watchOverviews(viewer);
@@ -458,10 +558,11 @@ async function main() {
     autoStep,
     setAuto: (name, on) => setAuto(viewer, name, on),
     fit: () => fitEverything(viewer),
-    live: () => followAgain(viewer),
+    follow: () => followAgain(viewer),
     layout: () => layoutOf(viewer),
+    catchUp: () => catchUp(viewer),
   };
-  await follow(viewer, first);
+  await follow(viewer, first, aids);
 }
 
 main();

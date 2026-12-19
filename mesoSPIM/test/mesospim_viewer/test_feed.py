@@ -5,7 +5,7 @@ frames in between (:meth:`Library.begin_stack`, :meth:`Library.add_plane`,
 :meth:`Library.end_stack`, :meth:`Library.end_run`). The stack is on screen
 from memory plane by plane; what the writer saves of that stack meanwhile is
 kept from the page -- not served, not announced -- until all of it is on disk,
-and then the tile takes the preview's place. Python only, on a clock the tests
+and then the tile takes the running stack's place. Python only, on a clock the tests
 move by hand.
 """
 
@@ -58,7 +58,7 @@ def a_stack(root=None, *, tile: int = 0, channel: str = "488", time_point: int =
 
 
 def feed(library, planes, value: int = 700) -> None:
-    """Hand over frames of the running stack, as fast as the preview takes them."""
+    """Hand over frames of the running stack, as fast as the running stack takes them."""
     for plane in planes:
         library.clock.tick(PLANE_S)
         library.add_plane(plane, a_frame(value))
@@ -69,12 +69,12 @@ def look(library, seconds: float = 1.0) -> None:
     library.poll()
 
 
-def previews(view, acquisition: str = "run") -> list[str]:
+def running_stacks(view, acquisition: str = "run") -> list[str]:
     """The names of the stacks shown from memory, over every channel of an acquisition."""
     found = []
     for layer in view.scene["layers"]:
         if layer["_acquisition"] == acquisition:
-            found += [name for name in layer["_sources"] if name.startswith("live-") and name not in found]
+            found += [name for name in layer["_sources"] if name.startswith("running-") and name not in found]
     return found
 
 
@@ -85,14 +85,14 @@ def retiring(view) -> list[str]:
 # -- a stack begins ---------------------------------------------------------------------
 
 
-def test_a_stack_that_begins_is_listed_shown_and_given_a_preview(library, tmp_path):
+def test_a_stack_that_begins_is_listed_shown_and_given_a_running_stack(library, tmp_path):
     library.watch(tmp_path)
     view = library.viewer
     assert offered(view) == {}
     library.begin_stack(a_stack(tmp_path))  # the writer has not made anything on disk yet
     assert library.names == ["run"] and library.shown == ["run"]
     assert offered(view)["run"] == {
-        "name": "run", "shown": True, "live": True, "paused": False, "removable": False, "tiles": 1,
+        "name": "run", "shown": True, "live": True, "removable": False, "tiles": 1,
         "note": "Tile 1 of 2 · 488", "empty": True, "channels": ["488", "561"],
         "positions": [
             {"name": "Tile 1", "state": "now", "um": {"x": [0.0, 64.0], "y": [0.0, 64.0], "z": [0.0, 100.0]}},
@@ -100,11 +100,11 @@ def test_a_stack_that_begins_is_listed_shown_and_given_a_preview(library, tmp_pa
         ],
     }
     (layer,) = view.scene["layers"]
-    assert layer["name"] == "run · 488" and layer["_sources"] == ["live-1"]
-    assert layer["source"] == [{"url": f"{view.url}live/live-1/|zarr2:"}]
+    assert layer["name"] == "run · 488" and layer["_sources"] == ["running-1"]
+    assert layer["source"] == [{"url": f"{view.url}running/running-1/|zarr2:"}]
     assert layer["localPosition"] == [0] and layer["_auto"] is True
     assert view.scene["dimensions"]["z"] == [pytest.approx(5e-6), "m"]
-    assert status(view.url + "live/live-1/.zattrs") == 200
+    assert status(view.url + "running/running-1/.zattrs") == 200
     assert follow(view) == {}, "no plane yet: nowhere to look"
 
 
@@ -116,19 +116,19 @@ def test_closing_lets_the_stacks_held_in_memory_go(library, tmp_path):
     view = library.viewer
     library.begin_stack(a_stack(tmp_path))
     feed(library, range(8))
-    assert any(dataset.previews for dataset in library.datasets)
-    assert view._server.live, "the page reads the stack from memory through the server"
+    assert any(dataset.held for dataset in library.datasets)
+    assert view._server.running, "the page reads the stack from memory through the server"
     server = view._server
     library.close()
-    assert not any(dataset.previews for dataset in library.datasets)
+    assert not any(dataset.held for dataset in library.datasets)
     assert all(dataset.running is None for dataset in library.datasets)
     view.stop()
-    assert not server.live
+    assert not server.running
     # What mesoSPIM still sends for the stack that was running is passed over.
     library.add_plane(9, a_frame())
     library.end_stack()
     library.end_run()
-    assert not any(dataset.previews for dataset in library.datasets)
+    assert not any(dataset.held for dataset in library.datasets)
 
 
 def test_the_tiles_still_to_come_have_a_place_when_the_microscope_says_where(library, tmp_path):
@@ -174,14 +174,14 @@ def test_each_plane_is_announced_and_the_live_view_is_pointed_at_it(library, tmp
     library.begin_stack(a_stack(tmp_path, origin_um=(100.0, 0.0, 0.0)))
     view = library.viewer
     library.add_plane(0, a_frame())
-    assert landed(view, "live/") == [("live/live-1", ["0/0/0/0/0/0"])]
-    assert follow(view) == {"z": 100.0, "t": 0.0, "await": {"store": "live/live-1", "chunk": [0, 0, 0, 0, 0]}}
-    assert status(view.url + "live/live-1/0/0/0/0/0/0") == 200
-    assert status(view.url + "live/live-1/0/0/0/1/0/0") == 404
+    assert landed(view, "running/") == [("running/running-1", ["0/0/0/0/0/0"])]
+    assert follow(view) == {"z": 100.0, "t": 0.0, "await": {"store": "running/running-1", "chunk": [0, 0, 0, 0, 0]}}
+    assert status(view.url + "running/running-1/0/0/0/0/0/0") == 200
+    assert status(view.url + "running/running-1/0/0/0/1/0/0") == 404
     library.clock.tick(PLANE_S)
     library.add_plane(3, a_frame())  # the microscope hands on every few frames
-    assert landed(view, "live/")[1] == ("live/live-1", ["0/0/0/1/0/0", "0/0/0/2/0/0", "0/0/0/3/0/0"])
-    assert follow(view) == {"z": 115.0, "t": 0.0, "await": {"store": "live/live-1", "chunk": [0, 0, 3, 0, 0]}}
+    assert landed(view, "running/")[1] == ("running/running-1", ["0/0/0/1/0/0", "0/0/0/2/0/0", "0/0/0/3/0/0"])
+    assert follow(view) == {"z": 115.0, "t": 0.0, "await": {"store": "running/running-1", "chunk": [0, 0, 3, 0, 0]}}
     library.poll()
     assert offered(view)["run"]["empty"] is False, "the panel no longer says it is waiting for planes"
 
@@ -190,21 +190,21 @@ def test_the_chunk_to_wait_for_is_the_stacks_own_channel_and_plane(library, tmp_
     library.begin_stack(a_stack(tmp_path, channel="561", time_point=2))
     feed(library, [0, 1, 2])
     assert follow(library.viewer) == {
-        "z": 10.0, "t": 2.0, "await": {"store": "live/live-1", "chunk": [0, 0, 2, 1, 0]},
+        "z": 10.0, "t": 2.0, "await": {"store": "running/running-1", "chunk": [0, 0, 2, 1, 0]},
     }, "the chunk as the engine counts: x, y, z, then channel and time"
     assert library.viewer.scene["layers"][0]["localPosition"] == [1]
 
 
-def test_frames_coming_faster_than_the_preview_takes_them_are_passed_over(library, tmp_path):
+def test_frames_coming_faster_than_the_running_stack_takes_them_are_passed_over(library, tmp_path):
     library.begin_stack(a_stack(tmp_path))
     view = library.viewer
     library.add_plane(0, a_frame())
     library.clock.tick(PLANE_S / 2)
     library.add_plane(1, a_frame())
-    assert len(landed(view, "live/")) == 1 and follow(view)["z"] == 0.0
+    assert len(landed(view, "running/")) == 1 and follow(view)["z"] == 0.0
     library.clock.tick(PLANE_S / 2)
     library.add_plane(2, a_frame())
-    assert landed(view, "live/")[1] == ("live/live-1", ["0/0/0/1/0/0", "0/0/0/2/0/0"]), "and filled in by the next"
+    assert landed(view, "running/")[1] == ("running/running-1", ["0/0/0/1/0/0", "0/0/0/2/0/0"]), "and filled in by the next"
 
 
 def test_the_first_frame_sets_the_channels_contrast_once(library, tmp_path):
@@ -224,21 +224,21 @@ def test_the_first_frame_sets_the_channels_contrast_once(library, tmp_path):
 
 def test_frames_are_passed_over_when_no_stack_has_begun(library, tmp_path):
     library.add_plane(0, a_frame())
-    assert library.names == [] and landed(library.viewer, "live/") == []
+    assert library.names == [] and landed(library.viewer, "running/") == []
     library.begin_stack(a_stack(tmp_path))
     feed(library, range(20))
     library.end_stack()
-    said = len(landed(library.viewer, "live/"))
+    said = len(landed(library.viewer, "running/"))
     feed(library, [5])
-    assert len(landed(library.viewer, "live/")) == said, "the stack is over"
+    assert len(landed(library.viewer, "running/")) == said, "the stack is over"
 
 
 def test_the_end_of_a_stack_fills_the_planes_its_last_frames_left_out(library, tmp_path):
     library.begin_stack(a_stack(tmp_path))
     feed(library, range(0, 18))
     library.end_stack()
-    assert landed(library.viewer, "live/")[-1] == ("live/live-1", ["0/0/0/18/0/0", "0/0/0/19/0/0"])
-    assert status(library.viewer.url + "live/live-1/0/0/0/19/0/0") == 200
+    assert landed(library.viewer, "running/")[-1] == ("running/running-1", ["0/0/0/18/0/0", "0/0/0/19/0/0"])
+    assert status(library.viewer.url + "running/running-1/0/0/0/19/0/0") == 200
     assert library.dataset("run").running is None
 
 
@@ -253,7 +253,7 @@ def test_the_stacks_files_on_disk_are_kept_from_the_page_until_all_of_it_has_lan
     # The writer has made the tile's arrays by now, and saves the stack slab by slab.
     tile = Slabs(an_acquisition(tmp_path, "run") / TILE.format(0), planes=20, slab=8)
     look(library)
-    assert sources(view, "run") == {"store-0": "data/0/", "live-1": "live/live-1/"}, "the tile beside its preview"
+    assert sources(view, "run") == {"store-0": "data/0/", "running-1": "running/running-1/"}, "the tile beside its running stack"
     first = tile.write(0)
     look(library)
     assert landed(view) == [], "not named to the page"
@@ -269,19 +269,19 @@ def test_the_stacks_files_on_disk_are_kept_from_the_page_until_all_of_it_has_lan
     held += tile.write(2, skip=2)
     look(library)
     assert landed(view) == [], "all there, but only just: the writer may not be done"
-    assert previews(view) == ["live-1"]
+    assert running_stacks(view) == ["running-1"]
 
     look(library, SETTLE_S)
     (said,) = landed(view)
     assert said[0] == "data/0" and sorted(said[1]) == sorted(held), "every file of the stack, named at once"
     assert all(status(view.url + "data/0/" + file) == 200 for file in held)
-    assert retiring(view) == ["live-1"], "the page may let the preview go once the tile is drawn"
-    assert previews(view) == ["live-1"], "which it still shows until then"
+    assert retiring(view) == ["running-1"], "the page may let the running stack go once the tile is drawn"
+    assert running_stacks(view) == ["running-1"], "which it still shows until then"
 
     look(library, HAND_OVER_S)
-    assert previews(view) == [] and retiring(view) == []
+    assert running_stacks(view) == [] and retiring(view) == []
     assert sources(view, "run") == {"store-0": "data/0/"}
-    assert status(view.url + "live/live-1/.zattrs") == 404, "the preview's memory is let go"
+    assert status(view.url + "running/running-1/.zattrs") == 404, "the running stack's memory is let go"
     look(library)
     assert len(landed(view)) == 1, "nothing is named twice"
 
@@ -318,7 +318,7 @@ def test_a_time_point_appended_to_a_tile_is_held_back_like_any_other_stack(libra
     library.begin_stack(a_stack(tmp_path, channels=("488",), planes=16, time_point=1))
     feed(library, range(0, 8))
     look(library)
-    assert sources(view, "run") == {"store-0": "data/0/", "live-1": "live/live-1/"}
+    assert sources(view, "run") == {"store-0": "data/0/", "running-1": "running/running-1/"}
     held = tile.write(0, t=1)
     look(library)
     assert landed(view) == [] and status(view.url + "data/0/" + held[0]) == 404
@@ -347,7 +347,7 @@ def test_a_stack_that_never_completes_on_disk_is_handed_over_all_the_same(librar
     look(library, 10)
     assert landed(view) == [("data/0", files)] and status(view.url + "data/0/" + files[0]) == 200
     look(library, HAND_OVER_S)
-    assert previews(view) == []
+    assert running_stacks(view) == []
 
 
 def test_a_late_file_of_a_stack_given_up_on_is_shown_at_once_though_the_tile_is_being_fed(library, tmp_path):
@@ -403,8 +403,8 @@ def test_a_stack_stopped_and_started_again_stays_held_back_until_the_second_try_
     assert seen and all(seen), "at no moment between the two tries was it let through"
     monkeypatch.undo()
     assert landed(view) == [] and served(first) == {404}, "what the first try left is not given out"
-    assert previews(view) == ["live-2"], "the second try's preview in place of the first's"
-    assert status(view.url + "live/live-1/.zattrs") == 404 and retiring(view) == []
+    assert running_stacks(view) == ["running-2"], "the second try's running stack in place of the first's"
+    assert status(view.url + "running/running-1/.zattrs") == 404 and retiring(view) == []
     assert offered(view)["run"]["live"] is True
 
     feed(library, range(0, 8))
@@ -431,9 +431,9 @@ def test_a_stack_stopped_and_started_again_stays_held_back_until_the_second_try_
     (said,) = landed(view)
     assert said[0] == "data/0" and set(said[1]) == set(held), "handed over once, all of it"
     assert served(held) == {200}
-    assert retiring(view) == ["live-2"]
+    assert retiring(view) == ["running-2"]
     look(library, HAND_OVER_S)
-    assert previews(view) == [] and sources(view, "run") == {"store-0": "data/0/"}
+    assert running_stacks(view) == [] and sources(view, "run") == {"store-0": "data/0/"}
     look(library)
     assert len(landed(view)) == 1, "nothing is named twice"
 
@@ -452,7 +452,7 @@ def test_a_stack_started_again_after_its_run_was_ended_is_held_back_all_the_same
     assert landed(view) == [] and status(view.url + "data/0/" + first[0]) == 404
     library.begin_stack(a_stack(tmp_path))  # ...and started it again
     assert landed(view) == [] and status(view.url + "data/0/" + first[0]) == 404
-    assert previews(view) == ["live-2"]
+    assert running_stacks(view) == ["running-2"]
     feed(library, range(0, 6))
     # Long after the first try began: it is the second try that is waited for, not the first given up on.
     look(library, GIVE_UP_S)
@@ -486,22 +486,22 @@ def test_the_other_channel_of_a_stack_started_again_is_not_held_back_with_it(lib
         library.end_stack()
 
 
-def test_a_preview_whose_tile_never_appears_is_let_go_in_the_end(library, tmp_path):
+def test_a_running_stack_whose_tile_never_appears_is_let_go_in_the_end(library, tmp_path):
     library.watch(tmp_path)
     library.begin_stack(a_stack(tmp_path))
     feed(library, range(20))
     library.end_stack()
     look(library, GIVE_UP_S / 2)
-    assert previews(library.viewer) == ["live-1"], "its tile may still appear"
+    assert running_stacks(library.viewer) == ["running-1"], "its tile may still appear"
     look(library, GIVE_UP_S)
     look(library)
-    assert previews(library.viewer) == [] and library.viewer.layers == []
+    assert running_stacks(library.viewer) == [] and library.viewer.layers == []
 
 
 # -- stacks that are not saved in a form the viewer reads ------------------------------------------------
 
 
-def test_a_stack_with_no_store_on_disk_keeps_its_preview(library):
+def test_a_stack_with_no_store_on_disk_keeps_its_running_stack(library):
     view = library.viewer
     library.begin_stack(a_stack(name="tiffs"))
     assert library.dataset("tiffs").path is None and library.shown == ["tiffs"]
@@ -509,8 +509,8 @@ def test_a_stack_with_no_store_on_disk_keeps_its_preview(library):
     library.end_stack()
     for _ in range(4):
         look(library, GIVE_UP_S)
-    assert previews(view, "tiffs") == ["live-1"], "nothing on disk can take its place"
-    assert status(view.url + "live/live-1/0/0/0/19/0/0") == 200
+    assert running_stacks(view, "tiffs") == ["running-1"], "nothing on disk can take its place"
+    assert status(view.url + "running/running-1/0/0/0/19/0/0") == 200
     assert offered(view)["tiffs"]["tiles"] == 1 and offered(view)["tiffs"]["empty"] is False
     # The next stack of the run joins the same entry, each channel in its own layer.
     library.begin_stack(a_stack(name="tiffs", channel="561"))
@@ -518,29 +518,29 @@ def test_a_stack_with_no_store_on_disk_keeps_its_preview(library):
     library.end_stack()
     assert library.names == ["tiffs"]
     assert [(layer["name"], layer["_sources"], layer["localPosition"]) for layer in view.scene["layers"]] == [
-        ("tiffs · 488", ["live-1"], [0]),
-        ("tiffs · 561", ["live-2"], [1]),
+        ("tiffs · 488", ["running-1"], [0]),
+        ("tiffs · 561", ["running-2"], [1]),
     ]
 
 
-def test_hiding_a_run_takes_its_previews_off_and_showing_it_puts_them_back(library):
+def test_hiding_a_run_takes_its_running_stacks_off_and_showing_it_puts_them_back(library):
     view = library.viewer
     library.begin_stack(a_stack(name="tiffs"))
     feed(library, range(20))
     library.end_stack()
     library.show("tiffs", False)
-    assert view.layers == [] and status(view.url + "live/live-1/.zattrs") == 404
+    assert view.layers == [] and status(view.url + "running/running-1/.zattrs") == 404
     # The run goes on while hidden: its planes are kept, and nothing is announced.
     library.begin_stack(a_stack(name="tiffs", channel="561"))
     feed(library, range(10))
     assert library.shown == [] and view.layers == [], "hidden by the operator, it stays hidden"
-    assert landed(view, "live/")[-1][0] == "live/live-1"
+    assert landed(view, "running/")[-1][0] == "running/running-1"
     library.show("tiffs")
     assert [layer["name"] for layer in view.scene["layers"]] == ["tiffs · 488", "tiffs · 561"]
-    names = previews(view, "tiffs")
-    assert len(names) == 2 and all(status(view.url + f"live/{name}/.zattrs") == 200 for name in names)
+    names = running_stacks(view, "tiffs")
+    assert len(names) == 2 and all(status(view.url + f"running/{name}/.zattrs") == 200 for name in names)
     feed(library, [10])
-    assert landed(view, "live/")[-1][0] == f"live/{names[1]}"
+    assert landed(view, "running/")[-1][0] == f"running/{names[1]}"
 
 
 # -- between stacks, and at the end -----------------------------------------------------------------------
@@ -551,10 +551,10 @@ def test_a_stack_beginning_ends_the_one_before(library, tmp_path):
     feed(library, range(0, 19))
     library.begin_stack(a_stack(tmp_path, channel="561"))  # no end was said
     view = library.viewer
-    assert ("live/live-1", ["0/0/0/19/0/0"]) in landed(view, "live/"), "the first was finished off"
+    assert ("running/running-1", ["0/0/0/19/0/0"]) in landed(view, "running/"), "the first was finished off"
     feed(library, [0])
-    assert landed(view, "live/")[-1] == ("live/live-2", ["0/0/1/0/0/0"])
-    assert [layer["_sources"] for layer in view.scene["layers"]] == [["live-1"], ["live-2"]]
+    assert landed(view, "running/")[-1] == ("running/running-2", ["0/0/1/0/0/0"])
+    assert [layer["_sources"] for layer in view.scene["layers"]] == [["running-1"], ["running-2"]]
     assert offered(view)["run"]["note"] == "Tile 1 of 2 · 561"
 
 
@@ -571,7 +571,7 @@ def test_between_two_stacks_the_run_stays_live_and_the_view_where_it_is(library,
     # The stage has moved: the next stack of the run.
     library.begin_stack(a_stack(tmp_path, tile=1))
     feed(library, [0])
-    assert follow(view)["z"] == 0.0 and follow(view)["await"]["store"] == "live/live-2"
+    assert follow(view)["z"] == 0.0 and follow(view)["await"]["store"] == "running/running-2"
     assert library.shown == ["run"]
 
 
@@ -583,12 +583,12 @@ def test_the_end_of_the_run_ends_live(library):
     library.end_run()
     assert library.dataset("tiffs").running is None
     assert offered(view)["tiffs"] == {
-        "name": "tiffs", "shown": True, "live": False, "paused": False, "removable": True, "tiles": 1, "note": "",
+        "name": "tiffs", "shown": True, "live": False, "removable": True, "tiles": 1, "note": "",
         "empty": False, "channels": ["488", "561"],
         "positions": [{"name": "Tile 1", "um": {"x": [0.0, 64.0], "y": [0.0, 64.0], "z": [0.0, 100.0]}}],
     }
     assert follow(view) == {}, "nothing more is coming: nothing to follow"
-    assert previews(view, "tiffs") == ["live-1"]
+    assert running_stacks(view, "tiffs") == ["running-1"]
 
 
 def test_a_run_stays_live_between_its_stacks_until_the_microscope_says_it_is_over(library):
@@ -611,6 +611,11 @@ def test_the_next_run_is_shown_in_place_of_the_one_before(library):
     library.begin_stack(a_stack(name="second"))
     assert library.names == ["second", "first"] and library.shown == ["second"]
     assert library.viewer.layers == ["second"]
+    assert list(offered(library.viewer)) == ["second"], "Acquiring lists the run in progress and nothing else"
+    feed(library, range(20))
+    library.end_run()
+    look(library, LIVE_S + 1)
+    assert list(offered(library.viewer)) == ["second", "first"], "Saved lists both"
     library.show("first")
     assert sorted(library.viewer.layers) == ["first", "second"], "its planes were kept"
 
@@ -631,10 +636,12 @@ def test_another_acquisition_appearing_during_a_run_does_not_take_its_place(libr
     time.sleep(0.05)
     write_tile(an_acquisition(tmp_path, "other") / TILE.format(0), origin_um=(0, 0, 0), seed=1)
     look(library)
-    assert library.names == ["other", "run"], "it is listed, as the newest"
+    assert library.names == ["other", "run"], "it is known, as the newest"
     assert library.shown == ["run"] and view.layers == ["run"], "but the microscope is running another: that one is watched"
-    assert offered(view)["other"]["shown"] is False and offered(view)["run"]["live"] is True
-    assert previews(view) == ["live-1"] and sources(view, "run") == {"store-0": "data/0/", "live-1": "live/live-1/"}
+    assert list(offered(view)) == ["run"] and offered(view)["run"]["live"] is True, (
+        "and Acquiring lists only the run; the other one is listed in Saved"
+    )
+    assert running_stacks(view) == ["running-1"] and sources(view, "run") == {"store-0": "data/0/", "running-1": "running/running-1/"}
     feed(library, range(6, 20))
     tile.write_stack()
     library.end_stack()
@@ -645,13 +652,14 @@ def test_another_acquisition_appearing_during_a_run_does_not_take_its_place(libr
     feed(library, range(0, 4))
     look(library, LIVE_S + 1)
     assert library.shown == ["run"] and view.layers == ["run"]
-    # The operator may still tick it on beside the run, and off again.
-    library.show("other")
-    assert library.shown == ["other", "run"]
-    library.show("other", False)
     library.end_run()
     look(library)
     assert library.shown == ["run"], "what was just acquired stays on screen when the run is over"
+    assert list(offered(view)) == ["other", "run"], "and Saved lists both"
+    # There the operator may tick the other one on beside it, and off again.
+    library.show("other")
+    assert library.shown == ["other", "run"]
+    library.show("other", False)
     # With no run going on, an acquisition that appears is shown in its place, as ever.
     time.sleep(0.05)
     write_tile(an_acquisition(tmp_path, "later") / TILE.format(0), origin_um=(0, 0, 0), seed=2)
@@ -714,7 +722,7 @@ def test_each_time_point_of_such_a_time_lapse_is_shown_when_the_microscope_begin
     the_writer_makes(0)
     look(library)
     assert library.names == ["Sample_Time000"], "the folder is the same entry, not a second one"
-    assert sources(view, "Sample_Time000") == {"store-0": "data/0/", "live-1": "live/live-1/"}
+    assert sources(view, "Sample_Time000") == {"store-0": "data/0/", "running-1": "running/running-1/"}
     feed(library, range(8, 16))
     first = tiles[0].write_stack()
     library.end_stack()  # the time point is over, the time lapse is not
@@ -735,34 +743,37 @@ def test_each_time_point_of_such_a_time_lapse_is_shown_when_the_microscope_begin
     feed(library, range(0, 8))
     look(library)
     assert view.layers == ["Sample_Time001"]
-    assert list(sources(view, "Sample_Time001")) == ["store-1", "live-2"]
+    assert list(sources(view, "Sample_Time001")) == ["store-1", "running-2"]
     entry = offered(view)["Sample_Time001"]
-    assert {key: entry[key] for key in ("name", "shown", "live", "paused", "removable", "tiles", "note", "empty")} == {
-        "name": "Sample_Time001", "shown": True, "live": True, "paused": False, "removable": False, "tiles": 1,
+    assert {key: entry[key] for key in ("name", "shown", "live", "removable", "tiles", "note", "empty")} == {
+        "name": "Sample_Time001", "shown": True, "live": True, "removable": False, "tiles": 1,
         "note": "Tile 1 of 2 · 488", "empty": False,
     }
     assert [(p["name"], p["state"]) for p in entry["positions"]] == [("Tile 1", "now"), ("Tile 2", "next")]
     held = tiles[1].write(0)
     look(library)
     assert status(view.url + "data/1/" + held[0]) == 404, "held back like any stack being acquired"
-    assert follow(view)["await"]["store"] == "live/live-2"
+    assert follow(view)["await"]["store"] == "running/running-2"
 
-    # An earlier time point the operator ticked on stays beside the ones that follow.
-    library.show("Sample_Time000")
-    assert library.shown == ["Sample_Time001", "Sample_Time000"]
+    # The time point before is over. It is on disk, so it is listed in Saved; Acquiring
+    # lists the time point that is being acquired.
+    assert list(offered(view)) == ["Sample_Time001"]
     library.end_stack()
     library.begin_stack(a_time_point(tmp_path, 2))  # this time before its folder is on disk
     assert library.names == ["Sample_Time002", "Sample_Time001", "Sample_Time000"]
-    assert library.shown == ["Sample_Time002", "Sample_Time000"]
+    assert library.shown == ["Sample_Time002"]
     the_writer_makes(2)
     look(library)
     assert library.names == ["Sample_Time002", "Sample_Time001", "Sample_Time000"]
-    assert library.shown == ["Sample_Time002", "Sample_Time000"]
+    assert library.shown == ["Sample_Time002"] and list(offered(view)) == ["Sample_Time002"]
 
     library.end_run()
     look(library, LIVE_S + 1)
-    assert [entry["live"] for entry in offered(view).values()] == [False, False, False]
+    assert [entry["live"] for entry in offered(view).values()] == [False, False, False], "Saved lists all three"
     assert all(not library.dataset(name).in_run for name in library.names)
+    assert library.shown == ["Sample_Time002"], "the run is over: its last time point stays on the picture"
+    # An earlier time point the operator ticks on is shown beside it.
+    library.show("Sample_Time000")
     assert library.shown == ["Sample_Time002", "Sample_Time000"]
 
 
@@ -773,7 +784,7 @@ def test_a_run_hidden_by_the_operator_stays_hidden_for_the_rest_of_it_and_is_sho
     library.watch(tmp_path)
     view = library.viewer
     hidden = lambda: (
-        library.shown == [] and view.layers == [] and previews(view) == [] and offered(view)["run"]["shown"] is False
+        library.shown == [] and view.layers == [] and running_stacks(view) == [] and offered(view)["run"]["shown"] is False
     )
     library.begin_stack(a_stack(tmp_path, planes=16))
     feed(library, range(0, 8))
@@ -810,7 +821,7 @@ def test_a_run_hidden_by_the_operator_stays_hidden_for_the_rest_of_it_and_is_sho
     assert library.shown == ["run"] and view.layers == ["run"]
     assert offered(view)["run"]["shown"] is True and offered(view)["run"]["live"] is True
     feed(library, range(0, 4))
-    assert landed(view, "live/")[-1][0] == f"live/{previews(view)[-1]}", "and its planes are announced again"
+    assert landed(view, "running/")[-1][0] == f"running/{running_stacks(view)[-1]}", "and its planes are announced again"
 
 
 def test_a_run_taken_off_or_left_out_of_a_view_of_another_stays_off_until_its_next_run(library, tmp_path):
@@ -819,21 +830,27 @@ def test_a_run_taken_off_or_left_out_of_a_view_of_another_stays_off_until_its_ne
     library.watch(tmp_path)
     library.begin_stack(a_stack(tmp_path))
     assert library.shown == ["run"]
+    # The operator goes to Saved and looks at an older acquisition there.
+    library.viewer._server.mode_reported({"mode": "saved"})
     library.viewer._server.show_reported({"name": "older", "visible": True, "only": True})  # "only this one"
     assert library.shown == ["older"]
     library.begin_stack(a_stack(tmp_path, channel="561"))
     look(library)
-    assert library.shown == ["older"], "the run left out of the view stays out through its stacks"
-    library.show("run")
-    assert library.shown == ["run", "older"], "until the operator ticks it on again"
+    assert library.shown == ["older"], "the run stays off the picture through its stacks, while Saved is on screen"
+    library.viewer._server.mode_reported({"mode": "acquiring"})
+    assert library.shown == ["run"], "back in Acquiring the run is on the picture, and nothing else"
     library.viewer._server.show_reported({"name": "run", "visible": False})  # its eye: the run being acquired has no remove button
     library.begin_stack(a_stack(tmp_path, tile=1))
     look(library)
-    assert library.names == ["run", "older"] and library.shown == ["older"]
+    assert library.names == ["run", "older"] and library.shown == []
     library.end_run()
     look(library)
+    assert library.shown == ["older"], "the run is over: Saved shows what the operator had ticked there"
     library.begin_stack(a_stack(tmp_path))
-    assert library.shown == ["run", "older"], "the next run is shown; what the operator ticked stays beside it"
+    assert library.shown == ["run"], "the next run is shown, in Acquiring"
+    library.end_run()
+    look(library)
+    assert library.shown == ["run", "older"], "and after it, what the operator ticked is back beside it"
 
 
 def test_a_run_hidden_between_two_runs_is_shown_when_the_next_begins(library):
@@ -845,7 +862,7 @@ def test_a_run_hidden_between_two_runs_is_shown_when_the_next_begins(library):
     assert library.shown == []
     library.begin_stack(a_stack(name="tiffs", channel="561"))
     assert library.shown == ["tiffs"]
-    assert len(previews(library.viewer, "tiffs")) == 2, "with what the run before left of it"
+    assert len(running_stacks(library.viewer, "tiffs")) == 2, "with what the run before left of it"
 
 
 def test_a_time_lapse_hidden_at_one_time_point_stays_hidden_at_the_next(library, tmp_path):
@@ -861,8 +878,8 @@ def test_a_time_lapse_hidden_at_one_time_point_stays_hidden_at_the_next(library,
     library.begin_stack(a_time_point(tmp_path, 1))
     feed(library, range(0, 8))
     assert library.shown == [], "ticked off during the run: off for the rest of it"
-    assert offered(view)["Sample_Time000"]["live"] is False, "the time point before is over"
-    assert offered(view)["Sample_Time001"]["live"] is True
+    assert library.dataset("Sample_Time000").in_run is False, "the time point before is over"
+    assert list(offered(view)) == ["Sample_Time001"] and offered(view)["Sample_Time001"]["live"] is True
     library.end_run()
     look(library, LIVE_S + 1)
     # The next run is shown again.
@@ -870,7 +887,7 @@ def test_a_time_lapse_hidden_at_one_time_point_stays_hidden_at_the_next(library,
     assert library.shown == ["Sample_Time002"]
 
 
-def test_a_run_shown_from_its_previews_counts_its_tiles_too(library):
+def test_a_run_shown_from_its_running_stacks_counts_its_tiles_too(library):
     """A run saved as TIFF is shown from the camera's frames alone: the list says how
     many tiles it has all the same, as it does for a run on disk."""
     for tile in (0, 1):
@@ -883,7 +900,7 @@ def test_a_run_shown_from_its_previews_counts_its_tiles_too(library):
     assert offered(library.viewer)["tiffs"]["tiles"] == 2
 
 
-# -- the run being acquired: its positions, and the Live switch --------------------------------
+# -- the run being acquired: its positions -----------------------------------------------------
 
 
 def test_a_run_being_acquired_offers_its_positions_done_acquiring_and_next(library):
@@ -909,6 +926,31 @@ def test_a_run_being_acquired_offers_its_positions_done_acquiring_and_next(libra
     assert offered(library.viewer)["run"]["channels"] == ["488", "561"]
 
 
+def test_a_tile_stays_acquired_once_its_copy_in_memory_is_let_go(library, tmp_path):
+    """A finished stack is handed over to the tile on disk, and its copy in memory is let go
+    a little later. The tile is acquired all the same: on the map it must not fall back to
+    "next" while the run goes on with other tiles."""
+    library.watch(tmp_path)
+    view = library.viewer
+    for channel in ("488", "561"):
+        library.begin_stack(a_stack(tmp_path, tile=0, channel=channel, channels=("488", "561")))
+        feed(library, range(20))
+        library.end_stack()
+    tile = Slabs(an_acquisition(tmp_path, "run") / TILE.format(0), planes=20, slab=8)
+    for channel in range(2):
+        for slab in range(3):
+            tile.write(slab, c=channel)
+    library.begin_stack(a_stack(tmp_path, tile=1))
+    feed(library, range(5))
+    states = lambda: [(p["name"], p["state"]) for p in offered(view)["run"]["positions"]]
+    assert states() == [("Tile 1", "done"), ("Tile 2", "now")]
+    look(library, SETTLE_S + 1)
+    look(library, SETTLE_S)
+    look(library, HAND_OVER_S)
+    assert running_stacks(view) == ["running-3"], "the first tile's copies in memory are let go"
+    assert states() == [("Tile 1", "done"), ("Tile 2", "now")]
+
+
 def test_a_tile_with_some_of_its_channels_acquired_says_how_many(library):
     """An acquisition list may go laser by laser: every tile in 488 first, then every tile in 561."""
     library.begin_stack(a_stack(name="run", tile=0))
@@ -920,35 +962,3 @@ def test_a_tile_with_some_of_its_channels_acquired_says_how_many(library):
     assert [(p["name"], p["state"], p.get("acquired")) for p in positions] == [
         ("Tile 1", "part", 1), ("Tile 2", "now", None),
     ]
-
-
-def test_with_live_off_a_run_that_starts_is_not_collected(library):
-    view = library.viewer
-    assert view._server.scene.ui.get("collecting") is True, "on, at first"
-    library.collect(False)
-    assert view._server.scene.ui.get("collecting") is False
-    library.begin_stack(a_stack(name="run"))
-    feed(library, range(10))
-    library.end_stack()
-    assert library.names == [] and previews(view, "run") == []
-    library.collect(True)
-    library.begin_stack(a_stack(name="next run"))
-    feed(library, range(3))
-    assert library.names == ["next run"] and offered(view)["next run"]["live"] is True
-
-
-def test_live_off_during_a_run_pauses_it_and_live_on_lets_it_go_on(library):
-    view = library.viewer
-    library.begin_stack(a_stack(name="run"))
-    feed(library, range(4))
-    assert offered(view)["run"]["paused"] is False
-    library.collect(False)
-    assert offered(view)["run"]["paused"] is True and offered(view)["run"]["removable"] is False
-    assert follow(view) == {}, "paused, nothing comes in: the picture's Live button goes"
-    feed(library, range(4, 12))
-    library.collect(True)
-    assert offered(view)["run"]["paused"] is False
-    library.end_stack()
-    library.begin_stack(a_stack(name="run", tile=1))
-    feed(library, range(3))
-    assert [(p["name"], p["state"]) for p in offered(view)["run"]["positions"]] == [("Tile 1", "part"), ("Tile 2", "now")]

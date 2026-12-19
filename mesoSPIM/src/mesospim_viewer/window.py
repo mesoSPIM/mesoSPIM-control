@@ -36,7 +36,7 @@ import threading
 import time
 from pathlib import Path
 
-from .live import Stack, thin
+from .running import Stack, thin
 from .omezarr import NotAStore
 from .viewer import Viewer, _qt
 from .watch import PLANES_PER_S, TABLE, Library
@@ -107,7 +107,12 @@ def make_window_class():
             # at the watched folder once a second, and whatever the microscope
             # feeds in. Neither may ever hold up the window, or the acquisition.
             self._closing = False
+            # One thread looks at the disk whenever the timer asks. A thread of its own
+            # for every look, once a second, cost the program about a megabyte a minute
+            # for good: with Qt's browser loaded, every thread that starts and ends
+            # leaves a few kilobytes behind (measured on Windows, 2026-12-18).
             self._polling: threading.Thread | None = None
+            self._poll_asked = threading.Event()
             # Unbounded, so that handing something over never waits: the start and
             # the end of a stack are few, and frames are passed over when the
             # viewer falls behind (see add_plane).
@@ -191,7 +196,7 @@ def make_window_class():
 
             Returns at once: the frame is thinned out here (a copy of every few
             pixels) and everything else happens off the GUI thread. Frames
-            arriving faster than the preview takes them are passed over.
+            arriving faster than the running stack takes them are passed over.
             """
             now = time.monotonic()
             if now - self._plane_at < 1.0 / PLANES_PER_S or self._feed.qsize() > WAITING_PLANES:
@@ -211,8 +216,11 @@ def make_window_class():
 
         def stage(self, fov: dict | None) -> None:
             """Where the camera looks now, drawn on the maps (see :meth:`Viewer.stage`).
-            Only a few bytes for the page; nothing waits for the library."""
+            Only a few bytes for the page; nothing waits for the library. The library is
+            told as well, in its own thread: in Preview it draws the camera's outline
+            in the picture and follows it."""
             self.viewer.stage(fov)
+            self._later(lambda: self.library.camera(fov))
 
         def unfold_table(self) -> None:
             """Show the map of the acquisition table in the list."""
@@ -221,6 +229,36 @@ def make_window_class():
         def end_run(self) -> None:
             """The whole run is over (see :meth:`Library.end_run`)."""
             self._later(self.library.end_run)
+
+        # -- the preview: what the camera sees while Live is on ----------------------------
+
+        def use_previews(self, previews) -> None:
+            """Give the window the object that makes previews (``preview.Previews``).
+            The Preview mode can be chosen from then on (see :meth:`Library.use_previews`)."""
+            self._later(lambda: self.library.use_previews(previews))
+
+        def no_preview(self, why: str) -> None:
+            """No preview is made on this microscope, and why (see :meth:`Viewer.no_preview`)."""
+            self.viewer.no_preview(why)
+
+        def begin_preview(self, previews=None) -> None:
+            """The operator pressed Live: a new preview begins (see :meth:`Library.begin_preview`)."""
+            self._later(lambda: self.library.begin_preview(previews))
+
+        def preview_frame(self, at: float, frame, about: dict) -> None:
+            """A frame of Live, already thinned out, with the time it was taken at and
+            what mesoSPIM knows about it (see :meth:`Library.preview_frame`).
+
+            Returns at once: the frame is put into the preview off the GUI thread. A
+            frame is passed over while the viewer has fallen behind.
+            """
+            if self._feed.qsize() > WAITING_PLANES:
+                return
+            self._later(lambda: self.library.preview_frame(at, frame, **about))
+
+        def end_preview(self) -> None:
+            """Live has stopped (see :meth:`Library.end_preview`)."""
+            self._later(self.library.end_preview)
 
         def _enqueue(self, item: tuple) -> None:
             self._feed.put_nowait(item)
@@ -248,13 +286,23 @@ def make_window_class():
         # -- the look at the disk ------------------------------------------------------
 
         def poll(self) -> None:
-            """One look at the disk, in the background; a look still going on is left to finish."""
+            """One look at the disk, in the background; a look still going on is left to
+            finish, and another follows it."""
             if self._closing:
                 return
-            if self._polling is not None and self._polling.is_alive():
-                return
-            self._polling = threading.Thread(target=self._poll_now, name="mesospim-view-poll", daemon=True)
-            self._polling.start()
+            if self._polling is None or not self._polling.is_alive():
+                self._polling = threading.Thread(target=self._poll_on, name="mesospim-view-poll", daemon=True)
+                self._polling.start()
+            self._poll_asked.set()
+
+        def _poll_on(self) -> None:
+            """Look at the disk each time it is asked for, until the window closes."""
+            while True:
+                self._poll_asked.wait()
+                self._poll_asked.clear()
+                if self._closing:
+                    return
+                self._poll_now()
 
         def _poll_now(self) -> None:
             try:
@@ -321,6 +369,7 @@ def make_window_class():
             self._feed.put_nowait(("stop",))
             self._feeder.join(timeout=1.0)
             if self._polling is not None:
+                self._poll_asked.set()  # woken, to see that the window is closing
                 self._polling.join(timeout=1.0)
             self.viewer.stop()
             # A closed window is only hidden, and its page would go on running unseen:

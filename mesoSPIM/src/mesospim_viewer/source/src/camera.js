@@ -10,7 +10,8 @@
  *   Fit is pressed (or Python's fit(), or the 2D/3D switch).
  * - **Following.** While the microscope is acquiring, the view sits on the
  *   newest plane that has arrived, until the operator steps through depth or
- *   time themselves: then it stays where they put it, until Live is pressed.
+ *   time themselves: then it stays where they put it, until Follow camera is
+ *   pressed.
  *
  * The volume view (3D) shows every plane at once and turns about the point it
  * is centred on, so there it is centred on the middle of the stack, and
@@ -140,6 +141,24 @@ export function fitEverything(viewer) {
   return done;
 }
 
+// What Fit frames in place of everything the engine holds, in micrometres by axis name
+// (`{ x: [low, high], y: [...], z: [...] }`), or null. In Preview it is the box around
+// what has been explored: the store of a preview says it is larger than what was
+// written into it, so that it need not grow with every frame, and the engine's own
+// bounds would leave the picture small in the middle of the view.
+let fitBox = null;
+
+/** Say what Fit frames from now on (see `fitBox`), or with null: everything shown. */
+export function setFitBox(um) {
+  fitBox = um ?? null;
+}
+
+/** Whether the view follows the camera across the picture as well as in depth, as it
+ * does in Preview. The view is then centred by following, and Fit only sets the zoom. */
+function followsAcross() {
+  return following.value && newest !== null && typeof newest.named.x === "number";
+}
+
 function fitCamera(viewer) {
   const { position, pose, zoomFactor } = viewer.navigationState;
   const space = globalSpace(viewer);
@@ -147,17 +166,31 @@ function fitCamera(viewer) {
   const render = pose.displayDimensionRenderInfo.value;
   const drawn = Array.from(render?.displayDimensionIndices ?? []).filter((axis) => axis >= 0);
   const { lowerBounds, upperBounds } = space.bounds;
-  const extent = (axis) => {
+  // From low to high along one axis, in voxels of the picture's space.
+  const span = (axis) => {
+    const given = fitBox?.[space.names[axis]];
+    if (Array.isArray(given) && given[1] > given[0]) {
+      const factor = (space.units[axis] === "m" ? 1e-6 : 1) / space.scales[axis];
+      return [given[0] * factor, given[1] * factor];
+    }
     const low = lowerBounds[axis];
     const high = upperBounds[axis];
-    return Number.isFinite(low) && Number.isFinite(high) ? high - low : null;
+    return Number.isFinite(low) && Number.isFinite(high) ? [low, high] : null;
+  };
+  const extent = (axis) => {
+    const found = span(axis);
+    return found === null ? null : found[1] - found[0];
   };
   if (drawn.slice(0, 2).some((axis) => extent(axis) === null)) return false;
-  const middle = Float32Array.from(position.value);
-  for (const axis of drawn.slice(0, 2)) {
-    middle[axis] = (lowerBounds[axis] + upperBounds[axis]) / 2;
+  const centred = !followsAcross();
+  if (centred) {
+    const middle = Float32Array.from(position.value);
+    for (const axis of drawn.slice(0, 2)) {
+      const [low, high] = span(axis);
+      middle[axis] = (low + high) / 2;
+    }
+    position.value = middle;
   }
-  position.value = middle;
 
   let flat = null;
   let volume = null;
@@ -177,7 +210,7 @@ function fitCamera(viewer) {
   if (fit > 0) {
     zoomFactor.value = fit * FIT_MARGIN;
     const upright = drawn[1];
-    if (upright !== undefined && flat) {
+    if (upright !== undefined && flat && centred) {
       // Moved up by half the difference, so the picture sits in the clear part.
       const shifted = Float32Array.from(position.value);
       const pixelsToVoxels = zoomFactor.value / render.canonicalVoxelFactors[1];
@@ -195,8 +228,16 @@ function fitCamera(viewer) {
   if (boxFit > 0) viewer.perspectiveNavigationState.zoomFactor.value = boxFit * VOLUME_MARGIN;
   // The volume turns about the point it is centred on: the middle of the stack.
   const depth = drawn[2];
-  if (layoutOf(viewer) === "3d" && depth !== undefined && extent(depth) !== null) {
-    moveQuietly(viewer, depth, (lowerBounds[depth] + upperBounds[depth]) / 2);
+  if (layoutOf(viewer) === "3d" && depth !== undefined && extent(depth) !== null && centred) {
+    const [low, high] = span(depth);
+    moveQuietly(viewer, depth, (low + high) / 2);
+  } else if (depth !== undefined && centred && Array.isArray(fitBox?.[space.names[depth]]) && extent(depth) !== null) {
+    // The flat view of a preview: its store has room for many more depths than were
+    // explored, and the engine starts in the middle of them all, where there may be
+    // nothing. A view that is outside the explored depths goes to the middle one.
+    const [low, high] = span(depth);
+    const at = position.value[depth];
+    if (at < low - 0.5 || at > high - 0.5) moveQuietly(viewer, depth, Math.floor((low + high) / 2));
   }
   return fit > 0 || boxFit > 0;
 }
@@ -329,6 +370,60 @@ export function frameBounds(viewer, um) {
   return true;
 }
 
+// -- keeping the view across a change of picture --------------------------------------------
+
+/**
+ * Where the view is, in a form that outlives the picture: the point it is centred on in
+ * micrometres by axis name, and how many micrometres a pixel shows in the flat view and
+ * in the volume view. Null while there is no picture to say it against.
+ *
+ * The engine itself keeps the view in voxels of whatever is drawn. When one set of
+ * acquisitions is taken off and another put on (a change of mode), the voxels may be of
+ * another size, and the same numbers would then mean another place.
+ */
+export function rememberView(viewer) {
+  const { position, pose, zoomFactor } = viewer.navigationState;
+  const space = globalSpace(viewer);
+  const render = pose.displayDimensionRenderInfo.value;
+  if (!space?.rank || !render) return null;
+  const um = {};
+  space.names.forEach((name, axis) => {
+    if (space.units[axis] === "m") um[name] = position.value[axis] * space.scales[axis] * 1e6;
+  });
+  if (!("x" in um) || !("y" in um)) return null;
+  const voxel = render.canonicalVoxelPhysicalSize; // metres: what the zoom is counted in
+  if (!(voxel > 0) || !Number.isFinite(voxel)) return null;
+  return {
+    um,
+    flat: zoomFactor.value * voxel,
+    volume: viewer.perspectiveNavigationState.zoomFactor.value * voxel,
+  };
+}
+
+/** Go back to a view that rememberView noted, against the picture that is up now. The
+ * view is then the operator's: it no longer frames everything by itself, and Fit is
+ * offered. Returns false while the new picture has no axes yet. */
+export function restoreView(viewer, kept) {
+  const { pose, zoomFactor } = viewer.navigationState;
+  const render = pose.displayDimensionRenderInfo.value;
+  const voxel = render?.canonicalVoxelPhysicalSize;
+  if (!globalSpace(viewer)?.rank || !(voxel > 0) || !Number.isFinite(voxel)) return false;
+  framing.fitting = true;
+  following.moving = true;
+  try {
+    if (!moveTo(viewer, kept.um)) return false;
+    if (kept.flat > 0) zoomFactor.value = kept.flat / voxel;
+    if (kept.volume > 0) viewer.perspectiveNavigationState.zoomFactor.value = kept.volume / voxel;
+    if (following.placed) following.placed = placedNow(viewer);
+  } finally {
+    framing.fitting = false;
+    following.moving = false;
+  }
+  framing.fitted = null;
+  framing.set(false);
+  return true;
+}
+
 // -- how finely the volume is drawn -------------------------------------------------------
 
 // The engine's perspective: a vertical field of view of 45 degrees.
@@ -392,7 +487,11 @@ export function volumeDrawing(viewer, pixelsPerVoxel) {
 
 function placedNow(viewer) {
   const { position } = viewer.navigationState;
-  return ["z", "t"].map((name) => {
+  // Depth and time always. Across the picture only while the camera is followed there
+  // too (Preview): panning then means the operator has taken the view.
+  const across = newest !== null && typeof newest.named.x === "number";
+  return ["z", "t", "x", "y"].map((name, slot) => {
+    if (slot > 1 && !across) return null;
     const at = axisIndex(viewer, name);
     return at === -1 ? null : position.value[at];
   });
@@ -432,8 +531,10 @@ let ticking = null;
  * newest plane announced by the time it is free.
  */
 export function setNewest(viewer, where) {
+  // In depth and time, and in Preview across the picture too: there the camera itself
+  // is followed, wherever the stage takes it.
   const named = {};
-  for (const name of ["z", "t"]) if (typeof where?.[name] === "number") named[name] = where[name];
+  for (const name of ["z", "t", "x", "y"]) if (typeof where?.[name] === "number") named[name] = where[name];
   newest = Object.keys(named).length ? { named, awaiting: where?.await ?? null } : null;
   acquiring.set(newest !== null);
   if (newest !== null && following.value) goToNewest(viewer);
@@ -441,12 +542,20 @@ export function setNewest(viewer, where) {
 
 function stepTo(viewer, target) {
   // The volume view shows every plane already: there only the time point is followed.
-  const named = layoutOf(viewer) === "3d" ? { t: target.named.t } : target.named;
+  // A camera followed across the picture is followed in the volume view as well: the
+  // volume then turns about the place the camera is at.
+  const across = typeof target.named.x === "number";
+  const named = layoutOf(viewer) === "3d" && !across ? { t: target.named.t } : target.named;
   following.moving = true;
+  // Moving across is not the operator panning: the view goes on framing, if it did.
+  const wasFitting = framing.fitting;
+  framing.fitting = true;
   try {
     if (moveTo(viewer, named)) following.placed = placedNow(viewer);
+    if (across && framing.fitted) framing.fitted = framed(viewer);
   } finally {
     following.moving = false;
+    framing.fitting = wasFitting;
   }
 }
 
@@ -488,7 +597,22 @@ export function goToNewest(viewer) {
   stepTo(viewer, newest);
 }
 
-/** Follow again, as the Live button asks. */
+// Whether the view followed the run when the run was taken off the picture by a change
+// of mode, or null when no run is off the picture.
+let paused = null;
+
+/** The run is taken off the picture although it goes on (the operator chose another
+ * mode): note whether the view followed it, for when it comes back. */
+export function pauseFollowing() {
+  if (paused === null && acquiring.value) paused = following.value;
+}
+
+/** The run is over, or back on the picture: nothing is noted any more. */
+export function forgetFollowingPause() {
+  paused = null;
+}
+
+/** Follow again, as the Follow camera button asks. */
 export function followAgain(viewer) {
   following.set(true);
   goToNewest(viewer);
@@ -512,10 +636,14 @@ export function watchOperator(viewer) {
   };
   viewer.navigationState.changed.add(moved);
   viewer.perspectiveNavigationState.changed.add(moved);
-  // A new run is followed from its start, whatever was done during the last.
+  // A new run is followed from its start, whatever was done during the last. A run
+  // that only comes back to the picture (the operator looked at Saved meanwhile) is
+  // followed, or not, as it was when it left.
   acquiring.listeners.push((running) => {
-    if (running) following.set(true);
-    else following.placed = null;
+    if (running) {
+      following.set(paused ?? true);
+      paused = null;
+    } else following.placed = null;
     // The engine reads ahead of a view that moves through the planes. Ahead of
     // a view that follows a run there is nothing yet: every such request would
     // come back empty, and be asked again once the plane exists.

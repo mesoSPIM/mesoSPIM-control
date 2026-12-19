@@ -1,7 +1,7 @@
 """The simple interface: our panel over a bare engine, driven in a headless Chromium.
 
 Down the right-hand edge the list of acquisitions (Python's list, drawn) and one
-row per channel; on the picture the 2D/3D switch, Fit, Live, the depth and time
+row per channel; on the picture the 2D/3D switch, Fit, Follow camera, the depth and time
 sliders, and a few words whenever there is nothing to draw. Every control but
 the list writes engine state and nothing else, so each test asks the engine
 what changed rather than the panel; the list posts what was clicked to Python.
@@ -285,25 +285,23 @@ def test_the_list_of_acquisitions_shows_what_python_offers(pages, viewers, stack
              "positions": [{"name": "Tile 1"}], "channels": ["488"]},
             {"name": "run_a", "shown": False, "live": False, "removable": True, "tiles": None, "note": "",
              "positions": two, "channels": ["488", "561"]},
-            {"name": "paused", "shown": True, "live": True, "paused": True, "removable": False, "tiles": 2,
-             "note": "Tile 2 of 4 · 488", "positions": two, "channels": ["488"]},
         ]
     )
-    rows = until(lambda: page.evaluate(ROWS), lambda seen: len(seen) == 4)
+    rows = until(lambda: page.evaluate(ROWS), lambda seen: len(seen) == 3)
     assert rows == [
         {"name": "run_c", "text": "run_c", "note": "Tile 3 of 4 · 561", "shown": True, "eyeOff": False,
-         "live": True, "badge": "Live", "remove": False},
+         "live": True, "badge": "Acquiring", "remove": False},
         {"name": "run_b", "text": "run_b", "note": "1 position · 488", "shown": True, "eyeOff": False,
          "live": False, "badge": "Saved", "remove": True},
         {"name": "run_a", "text": "run_a", "note": "2 positions · 488, 561", "shown": False, "eyeOff": True,
          "live": False, "badge": "Saved", "remove": True},
-        {"name": "paused", "text": "paused", "note": "Paused · Tile 2 of 4 · 488", "shown": True, "eyeOff": False,
-         "live": True, "badge": "Paused", "remove": False},
     ]
     assert page.evaluate(hint) is None
     # The acquisitions, then the volume view's controls (hidden in 2D), then the channels of one.
-    # Opening a dataset and Live are two small buttons in the panel's head, and no card of their own.
+    # Opening a dataset is a small button in the panel's head, and no card of its own.
     assert page.evaluate("() => [...document.querySelectorAll('.panel-body > .card')].map(c => c.className)") == [
+        "card preview",  # these two are there, and hidden: they show in Preview only, in the acquisitions' place
+        "card previews",
         "card acquisitions",
         "card volume",
         "card channels",
@@ -414,24 +412,6 @@ def test_the_open_button_is_offered_once_python_listens_for_it(pages, viewers, s
     )
     page.click(".load .open")
     assert until(lambda: opened) == [True]
-    assert not errors, errors
-
-
-def test_the_live_switch_shows_what_python_says_and_tells_it_what_the_operator_wants(pages, viewers, stacks):
-    view = viewers(ui="simple")
-    view.add(stacks[0], layer="run")
-    page, errors = _opened(pages, view, layers=2)
-    assert page.evaluate(VISIBLE, ".load .live-toggle") is False, "nothing listens yet"
-    asked = []
-    view.on_collect(asked.append)
-    view.collecting(True)
-    assert until(lambda: page.evaluate(VISIBLE, ".load .live-toggle")) is True
-    switched_on = "() => document.querySelector('.load .live-toggle').classList.contains('on')"
-    assert page.evaluate(switched_on) is True
-    page.click(".load .live-toggle")
-    assert until(lambda: asked) == [False]
-    view.collecting(False)
-    assert until(lambda: page.evaluate(switched_on), lambda on: on is False) is False
     assert not errors, errors
 
 
@@ -760,7 +740,7 @@ def test_a_run_that_starts_comes_in_on_top_and_selects_itself(pages, viewers, tm
     library.begin_stack(Stack(acquisition="new", channel="488", channels=("488",), planes=4, frame=(32, 32),
                               voxel_um=(5.0, 1.0, 1.0), origin_um=(0.0, 0.0, 0.0), tile="Tile 1", tiles=2))
     rows = until(lambda: page.evaluate(ROWS), lambda seen: seen and seen[0]["name"] == "new")
-    assert (rows[0]["badge"], rows[0]["live"]) == ("Live", True)
+    assert (rows[0]["badge"], rows[0]["live"]) == ("Acquiring", True)
     selected = "() => [...document.querySelectorAll('.acquisition.selected')].map(r => r.dataset.name)"
     assert until(lambda: page.evaluate(selected), lambda seen: seen == ["new"]) == ["new"]
     assert until(lambda: page.evaluate(POSITIONS), lambda seen: seen[0][1])[0] == ["new", [["Tile 1", "now"], ["Tile 2", "next"]]]

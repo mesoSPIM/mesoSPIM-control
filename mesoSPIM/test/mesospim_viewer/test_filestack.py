@@ -20,7 +20,7 @@ import pytest
 tifffile = pytest.importorskip("tifffile")
 
 from mesoSPIM.src.mesospim_viewer import NotAStore, NotSupported, filestack, read_store
-from mesoSPIM.src.mesospim_viewer.live import Stack
+from mesoSPIM.src.mesospim_viewer.running import Stack
 from mesoSPIM.src.mesospim_viewer.omezarr import read_levels, sample_window
 from mesoSPIM.src.plugins.ImageWriterApi import FinalizeImage, WriteImage, WriteRequest
 from mesoSPIM.src.utils.acquisitions import Acquisition, AcquisitionList, stack_origin_um
@@ -351,13 +351,13 @@ def test_a_live_run_saved_as_tiff_is_opened_from_its_files_when_it_is_over(libra
         writer.finalize(FinalizeImage(acq=acq, acq_list=table))
         write_meta(file, acq)
         library.end_stack()
-    assert library.dataset("Liver").path is None and library.dataset("Liver").previews
+    assert library.dataset("Liver").path is None and library.dataset("Liver").held
     library.end_run()
     library.clock.tick()
     library.poll()
     assert library.names == ["Liver"] and library.shown == ["Liver"]
     opened = library.dataset("Liver")
-    assert opened.path == (tmp_path / "Liver.tiff.run").resolve() and not opened.previews
+    assert opened.path == (tmp_path / "Liver.tiff.run").resolve() and not opened.held
     entry = offered(library.viewer)["Liver"]
     assert entry["tiles"] == 2 and entry["channels"] == ["488", "561"] and not entry["live"]
     assert entry["empty"] is False, "its files hold the run: no 'holds no image data yet' over it"
@@ -401,7 +401,7 @@ def test_a_live_tiff_run_stays_one_entry_when_its_first_file_is_listed_before_it
         library.poll()
         assert library.names == ["Liver"], f"one entry for the run, after stack {number + 1}: {library.names}"
         live = library.dataset("Liver")
-        assert live.in_run and len(live.previews) == number + 1, "every stack so far is in the run's entry"
+        assert live.in_run and len(live.held) == number + 1, "every stack so far is in the run's entry"
         writer.finalize(FinalizeImage(acq=acq, acq_list=table))
         write_meta(file, acq)
         library.end_stack()

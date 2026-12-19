@@ -177,14 +177,14 @@ class Pages:
 
         def note(request) -> None:
             path = urlsplit(request.url).path
-            if path.startswith(("/data/", "/live/")):
+            if path.startswith(("/data/", "/running/")):
                 asked.append(path.lstrip("/"))
 
         answered = self._answered[page] = []
 
         def answer(response) -> None:
             path = urlsplit(response.url).path
-            if path.startswith(("/data/", "/live/")):
+            if path.startswith(("/data/", "/running/")):
                 answered.append((path.lstrip("/"), response.status))
 
         page.on("request", note)
@@ -202,7 +202,7 @@ class Pages:
             page.evaluate("() => 0")
 
     def asked(self, page) -> list[str]:
-        """Every file of a store or a preview the page has asked the server for, in
+        """Every file of a store or a running stack the page has asked the server for, in
         order, as its path below the server: ``data/0/0/0.0.5.0.0``. The server has
         the page check each file again, so nothing is answered from a cache unseen."""
         self._hear(page)

@@ -39,6 +39,164 @@ package in ``mesoSPIM/src/mesospim_viewer/``.
    The panel on the right lists the acquisition with the map of its tiles, the
    settings of the 3D view, and the two channels with their contrast.
 
+The three modes
+---------------
+
+The window is always in one of three modes. A row of three buttons at the top
+of the panel says which one, and lets you choose another.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 34 48
+
+   * - Mode
+     - The microscope
+     - The window shows
+   * - **Preview**
+     - Live is on, or was on last
+     - What the camera sees now, at the place of the stage, and what it saw
+       earlier while you drove the stage: a rough picture in three dimensions
+       of where you have been, so that you can decide where to acquire.
+   * - **Acquiring**
+     - A run is in progress
+     - The run in progress, and nothing else.
+   * - **Saved**
+     - Nothing yet, or a run has ended
+     - Everything on disk: the runs that are over and the datasets you opened.
+
+The window chooses the mode by itself. It opens in Saved. When you press
+**Live** in mesoSPIM it goes to Preview, and it stays there after Live has
+stopped. It goes to Acquiring when a run starts, and back to Saved, showing
+that run, when the run ends or is stopped. A time lapse is one run: the window
+stays in Acquiring between its time points. A snap and the alignment modes do
+not change the mode.
+
+You can also choose a mode by hand. Saved can be chosen at any time, Acquiring
+whenever a run is going on, and Preview whenever no run is going on. A mode
+that cannot be chosen is dimmed. The mode you chose stays until the microscope
+starts something new or finishes a run. While you look at Saved during a run,
+the run is still followed, so it is complete when you go back to Acquiring.
+The same holds for a preview. A small green dot on the switch marks the mode
+the microscope itself is in, so you can see at a glance what it is doing.
+
+Changing the mode does not move the picture: the view stays where you put it.
+Only a new run or a new preview fits the view again.
+
+A preview
+---------
+
+In Live the camera streams and nothing is saved. You drive the stage to find
+the specimen and to decide where to acquire. While the Volume Viewer is open,
+it keeps some of the frames that go by and puts each at the place the stage
+was at, in the coordinates the tiles of an acquisition use. Driving around so
+paints a rough picture of where you have been. A preview is for finding your
+way. It is not for measuring, and not for comparing brightness.
+
+* **Each press of Live begins a new, empty preview.** When Live stops, the
+  preview stays on screen until Live is pressed again. Turning the sample, or
+  zeroing a stage axis, also begins a new one: after either, the same x, y and
+  z no longer mean the same place in the specimen.
+* **The frame the camera sees now is always shown**, with a blue outline, at
+  the place the stage is at.
+* **A frame is kept** when the stage has moved by "Keep a plane every" in any
+  direction since the last kept frame, which adds a plane. It is also kept when
+  "Keep a frame every" has passed, which renews the frame at the place you
+  are at, so that a change of laser power or exposure shows up.
+* **Only frames taken at rest are kept.** mesoSPIM reads the stage position a
+  few times a second, so a frame taken during a move would be put in the wrong
+  place. Such frames are passed over. If you drive faster than the settings
+  can follow, the preview has gaps, and they are shown as gaps.
+* **Each laser is a channel of its own**, with its own colour. Within one
+  laser the newest frame writes over what was there. The left and the right
+  light sheet are not told apart.
+* **The tiles of the acquisition table are drawn as outlines**, so that you
+  see where you are about to acquire. No acquired data is drawn in Preview.
+* A change of zoom keeps the places. Frames taken while the zoom changes are
+  passed over, because mesoSPIM moves the focus away and back meanwhile.
+
+The settings are in the *Preview* box of the panel:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 22 50
+
+   * - Setting
+     - Starts at
+     - Applies
+   * - Keep a frame every
+     - 1 s
+     - At once.
+   * - Detail
+     - 1 pixel in 4
+     - From the next preview. One pixel of the camera in 2, 4 or 8 is kept
+       along each side of the frame.
+   * - Keep a plane every
+     - 10 µm
+     - From the next preview.
+
+"Detail" and "Keep a plane every" decide the grid of a preview, which cannot
+change once the preview exists. That is why they apply from the next one.
+
+**Previews are saved by themselves.** There is no save button. A preview is
+written to disk as it is made, into the folder the configuration names
+(``preview_folder``), in a folder of its own that is named by the time it
+began:
+
+.. code-block:: text
+
+   D:/mesoSPIM_previews/
+     settings.json               the disk limit you chose in the panel
+     2026-12-17_14-20-05/        one preview
+       preview.json              zoom, detail, plane distance, lasers, what was explored
+       488.zarr/                 one OME-Zarr store for each laser
+       561.zarr/
+
+Earlier previews stay on disk, also when mesoSPIM is closed and started again.
+The *Previews* box of the panel lists them, the newest on top, each with the
+time it began, its lasers and its size on disk. The one being made, or made
+last, is marked **Now**. A click on an entry shows that preview; one is shown
+at a time. An earlier preview has a × that removes it from disk. Because that
+cannot be undone, the × asks once more: press it, and press **Delete?** within
+a few seconds.
+
+**One limit covers all previews together.** It starts at what the
+configuration says (``preview_disk_limit_GB``, 200 GB if it says nothing).
+Below the list the panel shows how much the previews take against it, and
+**Change** sets another limit, which is remembered. When the previews go over
+the limit, the oldest one is removed. The preview that is being made is never
+removed, and neither is the one you are looking at. If the preview being made
+reaches the limit alone, it keeps no more frames and says so on the picture.
+The camera's current frame is still shown.
+
+If the folder is missing and cannot be made, or cannot be written, Preview
+still shows the camera's current frame, keeps nothing, and says why on the
+picture.
+
+Each laser's store is an ordinary OME-Zarr store (zarr version 2, 16-bit,
+uncompressed, in two sizes), so other programs can open it. It is described as
+one very large array, far larger than the stage can travel, of which only the
+blocks that were visited exist as files. So a block keeps its file name
+whatever is explored later. The frame the camera sees now is not saved, only
+the frames that were kept.
+
+When mesoSPIM is closed, what is still in memory is written, within five
+seconds, and no file is left open.
+
+The viewer does not slow Live down. With every frame it only notes where the
+stage is. Four times a second it takes a thinned-out copy of the frame, which
+takes about a millisecond for a 5056 × 2960 camera at "1 pixel in 4", and does
+everything else in its own threads. With no Volume Viewer window open, nothing
+is done at all.
+
+As for the tiles of an acquisition, a frame is placed by the pixel size of the
+zoom, without the camera's binning. With 2 × 2 binning a preview is therefore
+drawn at half its true size, exactly as an acquisition is.
+
+A preview is made only when the ``volume_viewer`` section of the configuration
+file names a ``preview_folder`` (see :doc:`configuration`). Without one, or
+with ``'preview': False``, Preview is dimmed on the switch, pointing at it
+says why, and Live is ignored by the viewer.
+
 A running acquisition
 ---------------------
 
@@ -104,10 +262,12 @@ acquisitions. Nothing is converted and nothing is written to disk.
   is if you need the file there.
 * Maximum projections (``MAX_...``) are not listed.
 
-* The **Live** button at the top left is lit while the view follows the
-  acquisition, which means it shows the newest plane. If you step through the
-  planes or time points yourself, the view stays where you put it and the
-  button reads **Back to live**; press it to follow again.
+* The **Follow camera** button at the top left is lit while the view follows
+  the acquisition, which means it shows the newest plane. If you step through
+  the planes or time points yourself, the view stays where you put it and the
+  button reads **Back to camera**; press it to follow again.
+* Beside it, a blue badge says **Acquiring**, and which tile and plane the
+  microscope is on, such as *tile 2 of 4 · plane 212 of 480*.
 * The view zooms out to show every tile as tiles arrive, until you pan or zoom.
   After that the **Fit** button lights up; press it to see everything again.
   Zooming into the tile that is being acquired does not stop the planes from
@@ -139,21 +299,56 @@ What is on screen
   the mouse turns it.
 * **Depth (Z) slider** and **time (T) slider** along the bottom, each only
   when there is more than one plane or time point. The Z slider shows the
-  depth in micrometres and the plane number.
+  depth in micrometres and the plane number. In Preview it runs over the
+  depths that were explored and shows the depth of the stage.
 * **Fit**, beside the 2D / 3D switch: shows every tile again. It is dimmed
-  while the view already shows everything.
+  while the view already shows everything. In Preview it shows everything
+  that was explored, together with the planned tiles.
+* **Follow camera**, beside Fit, while a run or Live is going on. During a run
+  the view follows the newest plane. In Preview it follows the camera itself,
+  across the picture as well as in depth. Move the view yourself and the
+  button reads **Back to camera**; press it to follow again.
+* **A badge** beside them says the mode and where the microscope is: in
+  Preview the stage position in micrometres, in Acquiring the tile and the
+  plane. Saved has none.
 * **Under the pointer**: the position in micrometres and the value of each
   channel, beside the channel's colour, in the top right corner.
+* **A box and outlines** in the picture, to show where you are. They turn and
+  zoom with the data.
+
+  * A thin box is drawn around everything that is shown. During a run it
+    already takes in the tiles that are still to come, so you see how large
+    the acquisition will be.
+  * Every tile has an outline. In 3D the outlines lie on the floor of the box,
+    which is its deepest plane. A saved tile is light grey and the tile being
+    acquired is blue. A tile that is still to be acquired is dashed in 2D and
+    dim in 3D, because the 3D view cannot draw dashed lines.
+  * During a run, in 3D, a second blue outline marks the newest plane at its
+    own depth. It moves down through the tile as the planes arrive.
+
+  * In Preview the box is around what was explored together with the tiles of
+    the acquisition table. Those tiles are outlined as still to be acquired,
+    and the blue outlines mark the frame the camera sees now: on the floor of
+    the box, and in 3D also at the depth of the stage.
+
+  An acquisition that you hide with its eye loses its outlines too. Outside
+  Preview the acquisition table is not outlined in the picture; its tiles are
+  on its map in the panel.
 * **Panel** on the right, foldable:
 
-  * In its head, two small buttons. **Open…** adds a saved acquisition, and
-    **Live** decides whether what the microscope acquires comes in. With Live
-    on, a run that starts appears at the top of the list, marked **Live**, and
-    turns **Saved** when it ends. With Live off, nothing new comes in, and a
-    run being shown is marked **Paused** until Live is on again.
-  * *Acquisitions*: those of the watched folder, newest first, and the
-    datasets you opened, each a bar with an eye, its name, one line about it
-    and Live, Saved or Paused. The eye shows or hides it, so several can be
+  * Under its title, the switch between the three modes (see above). In
+    Saved, the panel's head also has a small **Open…** button, which adds a
+    saved acquisition.
+  * *Preview*, in Preview only, in the place of the acquisitions: the three
+    settings of a preview (see above). Preview lists no acquisition.
+  * *Previews*, in Preview only: the preview being made and the earlier ones
+    on disk, and below them how much they take on disk against the limit,
+    with **Change** (see above).
+  * *Acquisitions*. In Acquiring this is the run in progress, marked
+    **Acquiring**, with the tile and plane the microscope is on. In Saved it
+    is everything on disk: the acquisitions of the watched folder, newest
+    first, and the datasets you opened, each marked **Saved**. Every entry is
+    a bar with an eye, its name and one line about it. The eye shows or hides it, so several can be
     shown together, side by side where they lie. A click on the bar selects it,
     folds out the map of its positions (one acquisition's at a time; the arrow
     folds it away) and takes the view to all of it. The × takes a saved
@@ -192,7 +387,9 @@ What is on screen
     click where no tile lies takes the selection off again.
   * *Channels*: the selected acquisition's channels, one row each, with an
     eye, a colour swatch, **Auto**, and the contrast with a thin strip of its
-    histogram. A click on the channel's name opens the histogram larger.
+    histogram. A click on the channel's name opens the histogram larger. In
+    Preview there is one row for each laser used so far, and the laser that
+    is on the camera carries the word **now**.
   * *3D view*, in 3D only, above the channels: the projection (max, blend, min), the detail, the
     gain, where to look from, and whether to draw the plane the Z slider moves.
     **Detail** sets how sharply the volume is drawn for what is on screen, from
@@ -201,8 +398,8 @@ What is on screen
     the finest the data has, so to look at a detail, zoom in on it. While you
     turn, zoom or pan it, the volume is drawn coarser so that it keeps up, and
     at the detail chosen again as soon as you stop. The volume
-    turns about the middle of the stack; while an acquisition runs, Live in 3D
-    follows its time points.
+    turns about the middle of the stack; while an acquisition runs, **Follow
+    camera** in 3D follows its time points.
 
 * The picture is never silently black: with nothing to draw it says what it is
   waiting for, and a thin bar along the top shows while data is still loading.
@@ -330,41 +527,83 @@ It acquires four two-channel tiles with the microscope's own OME-Zarr writer,
 frame by frame at a camera's pace, and feeds the window the frames the way
 mesoSPIM-control does. What to look for:
 
-1. The window opens saying *No acquisition yet*. Within a second or two the
-   first tile appears and fills in plane by plane; **Live** is lit, and the Z
-   slider moves on its own.
+1. The window opens in **Saved**, saying *No acquisition yet*. Within a second
+   or two it goes to **Acquiring**: the first tile appears and fills in plane
+   by plane, **Follow camera** is lit, and the Z slider moves on its own.
 2. Each further tile appears beside the others as it starts, and the view
    zooms out to show them all.
 3. Drag the Z slider back: the view stays there and the button reads
-   **Back to live**. Press it: the view follows the newest plane again.
+   **Back to camera**. Press it: the view follows the newest plane again.
 4. Hiding a channel with its eye, or changing its colour, stays as it is when
    the next tile starts.
 5. 3D shows the tiles as a volume; **Top / Front / Side** turn it.
-6. A second run of the same command starts ``run_01`` in the same folder: the
-   window shows it in place of ``run_00``, which stays in the list.
+6. When the last tile is done the window goes back to **Saved**, with the run
+   on the picture.
+7. A second run of the same command starts ``run_01`` in the same folder: the
+   window shows it, in Acquiring. ``run_00`` is listed in Saved.
+
+A preview can be rehearsed the same way:
+
+.. code-block:: bash
+
+   python -m mesoSPIM.src.mesospim_viewer.demo --preview --window
+
+A pretend stage is driven through a made-up specimen, an egg a few millimetres
+across that is full of blobs, with Live on. It stops at six places and steps
+through the depth at each, first with one laser and then with another. What to
+look for:
+
+1. The window goes to **Preview**. The camera's frame appears with a blue
+   outline, and the badge above the picture reads the stage position.
+2. As the stage steps through the depth, the Z slider follows, and in 3D the
+   planes that were kept build up into a volume. Nothing blinks while the
+   frame at the place of the camera is renewed.
+3. When the stage goes to the next place, the view follows it, and what was
+   painted at the place before stays where it was.
+4. Drag the picture: the button reads **Back to camera** and the view stays.
+   **Fit** shows everything explored so far.
+5. On the second lap a second channel appears, in its own colour, and the
+   word **now** moves to it.
+6. When the stage has finished, Live stops: the preview stays on screen, and
+   **Follow camera** goes.
+7. The preview is saved in ``testdata/mesospim_previews`` (``--preview-folder``
+   names another place). Run the command again: the preview from before is in
+   the *Previews* list, and a click on it shows it.
+
+mesoSPIM's demo mode shows the same specimen in Live when the demo
+configuration says ``camera_parameters['demo_specimen'] = True``, as
+``config/demo_config.py`` does. Press Live and move the stage with the arrow
+buttons; the specimen is centred where the stage reads zero. With the galvo
+amplitude at 0 the demo camera shows its simulated beam, as before. The demo
+configuration saves its previews in ``D:/tmp/mesoSPIM_previews``.
 
 Then with the microscope: select ``MP_OME_Zarr_Writer`` in the
 file-naming wizard, open the Volume Viewer, and run a short acquisition list of
-two tiles and two lasers. Each stack should fill in as it is acquired, and each
-time point of a time lapse should appear as a run of its own. In the panel,
-while it runs and after:
+two tiles and two lasers. Each stack should fill in as it is acquired. In the
+panel, while it runs and after:
 
-1. The run comes in at the top, marked **Live**, opened, with the map of its
-   positions. All tiles of the run are on the map from the first stack on:
+1. The window goes to **Acquiring**. The run is the one entry of the list,
+   marked **Acquiring**, opened, with the map of its positions. All tiles of the run are on the map from the first stack on:
    the one being acquired is green, the ones still to come are dashed. Point
    at a cell to read its state under the map; with the list going laser by
    laser, a tile with one laser done says *1 of 2 channels*.
-2. At the end it turns **Saved**, its line says how many positions and which
+2. At the end the window goes to **Saved**. The run is at the top of the list
+   there, marked **Saved**; its line says how many positions and which
    channels, and it has a ×.
 3. A click on an earlier acquisition selects it: its map folds out, the
    other's folds away, the channels below become its own, and the view goes to
    it. A click on a cell of the map goes to that tile; **Fit** goes back.
    Pointing at a tile in the picture boxes it and lights its cell; a click on
    it selects it without moving the view.
-4. **Live** off, and a short run: it does not appear. **Live** on again: it
-   appears, **Saved**. **Live** off during a run: it reads **Paused**; on again,
-   it goes on.
-5. **Open…** adds a saved acquisition; the × takes one off the list
+4. During a run, press **Saved** on the switch: the list shows what is on
+   disk, the picture stays where it was, and a green dot stays on
+   **Acquiring**. Press **Acquiring** again: the run is back, with the planes
+   that arrived meanwhile. Before a run, **Acquiring** is dimmed.
+5. Press Snap while no run is going on: the window stays in **Saved**. Press
+   Live: it goes to **Preview**, and stays there when Live is stopped. Run a
+   time lapse of two time points: the window goes to **Acquiring**, stays
+   there while it waits for the second, and goes to **Saved** after it.
+6. **Open…** adds a saved acquisition; the × takes one off the list
    (its files stay on disk). File > Exit closes the Volume Viewer with mesoSPIM.
 
 Giving the viewer more memory
@@ -441,8 +680,9 @@ again on its own before reading anything into it.
 Then the rehearsal. It opens the Volume Viewer window itself, on the PC's own
 screen and graphics card, and goes through what an operator would: a saved
 acquisition, data from the microscope's writer with and without shards, a run
-followed live, a time lapse, 2D and 3D, the map, a large acquisition with its
-overview, and runs saved as TIFF and HDF5. It needs no microscope and does not
+followed as it is acquired, a time lapse, 2D and 3D, the map, a large acquisition with its
+overview, runs saved as TIFF and HDF5, and a preview painted while a pretend
+stage is driven in Live. It needs no microscope and does not
 start mesoSPIM. A window is on screen while it works; leave it alone for the
 few minutes it takes.
 
@@ -511,9 +751,10 @@ windows, or need a real Stop, and a script outside mesoSPIM cannot do them:
    black picture in between. Zoom and turn the volume: it is drawn coarser
    while it moves and sharp when it stops, and should never disappear.
 9. **A large acquisition.** If you have one with a hundred tiles or more,
-   open it during a run of something else. The tiles should appear a few at
-   a time over some seconds; meanwhile the live view of the run must keep
-   moving and mesoSPIM must stay responsive. Watch the acquisition drive's
+   open it during a run of something else. The window goes to **Saved** for
+   it, and the tiles should appear a few at a time over some seconds.
+   Meanwhile the run must go on being followed (go back to **Acquiring** to
+   see it) and mesoSPIM must stay responsive. Watch the acquisition drive's
    activity for a few minutes afterwards: once the tiles are in, the viewer
    should leave the drive alone. An acquisition from an earlier day should be
    there within seconds even from a network drive, because its tiles are
@@ -570,6 +811,28 @@ windows, or need a real Stop, and a script outside mesoSPIM cannot do them:
     must start and be saved as before. Then choose a folder whose path is about
     220 characters long and start the run again: mesoSPIM must refuse it before
     anything is acquired, with a message that names the folder.
+18. **The box and the outlines.** Run a grid of two by two tiles and watch in
+    3D. A thin box should surround all four tiles from the first plane on. On
+    its floor, the tile being acquired should be outlined in blue, the tiles
+    still to come dim, and the finished ones light grey. A second blue outline
+    should move down through the tile with the planes. Turn and zoom the
+    picture: the box and outlines must move with the data, and the picture
+    must stay as smooth as it is without them. Switch to 2D: the same tiles
+    are outlined there, the ones still to come with dashed lines. (The
+    window's browser is an older one than the tests usually run in, and the
+    automatic tests draw 3D without a graphics card, so how it looks and moves
+    is worth seeing once on the real PC.)
+
+Checks of Preview on the microscope itself
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Preview puts the camera's frames where the stage is, so its last checks need a
+real camera, a real stage and a sample: the Live frame rate with the viewer
+closed and open, a preview and an acquisition of the same place lying on top of
+each other, a fast move, a change of zoom, two lasers, a rotation, previews
+found again after a restart, and the disk limit. They are written out, one step
+at a time, in ``mesoSPIM/test/mesospim_viewer/WINDOWS_CHECK.md`` under
+"Preview: the checks on the microscope itself".
 
 If something is wrong
 ---------------------
@@ -581,6 +844,12 @@ If something is wrong
   ``--window``) shows the same rehearsal in the system browser: if the browser
   draws and Qt does not, it is Qt's GPU path and not the viewer.
 * **The picture is there but dark**: press **Auto** in the channel's row.
+* **Preview is dimmed on the switch**: point at it, and it says why. Most often
+  the configuration file names no ``preview_folder`` in its ``volume_viewer``
+  section. During a run Preview cannot be chosen either.
+* **Preview shows the camera's frame and keeps nothing**: a message on the
+  picture says why. Either the preview folder cannot be written, or the
+  previews have reached their limit on disk.
 * **The menu entry says PyQtWebEngine is missing** although it is installed:
   it was installed into a different Python environment than the one mesoSPIM
   runs in. ``python -c "import PyQt5.QtWebEngineWidgets"`` from the mesoSPIM

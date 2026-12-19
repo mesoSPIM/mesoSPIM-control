@@ -3,7 +3,7 @@
 The page long-polls ``/api/state`` and is answered with whatever is new to it:
 the scene when its version has moved, the events since the last one it heard,
 and where a live view should look. It reads store files from ``/data/<key>/``
-and a stack being acquired from ``/live/<name>/``, and posts what the operator
+and a stack being acquired from ``/running/<name>/``, and posts what the operator
 did. Python only: the requests are made here as the page makes them.
 """
 
@@ -15,7 +15,7 @@ import time
 import numpy as np
 import pytest
 
-from mesoSPIM.src.mesospim_viewer import Channel, PreviewStack, Stack
+from mesoSPIM.src.mesospim_viewer import Channel, RunningStack, Stack
 from mesoSPIM.src.mesospim_viewer.server import EVENT_LOG, Scene, Stores
 
 from .tools import get, get_json, post, status
@@ -218,28 +218,28 @@ def test_a_guard_holds_whatever_address_the_store_is_read_at(tmp_path):
 # -- a stack served from memory ------------------------------------------------------------
 
 
-def test_a_preview_is_read_at_live_as_a_small_zarr_store(viewers):
+def test_a_running_stack_is_read_at_running_as_a_small_zarr_store(viewers):
     view = viewers()
     stack = Stack(
         acquisition="run", channel="561", channels=("488", "561"), planes=4, frame=(8, 8),
         voxel_um=(5.0, 1.0, 1.0), origin_um=(0.0, 0.0, 0.0),
     )
-    preview = PreviewStack(stack)
-    name = view.add_preview("run", preview, Channel("561"))
-    url = f"{view.url}live/{name}/"
+    running = RunningStack(stack)
+    name = view.add_running("run", running, Channel("561"))
+    url = f"{view.url}running/{name}/"
     assert get_json(url + ".zgroup") == {"zarr_format": 2}
     assert get_json(url + "0/.zarray")["shape"] == [1, 2, 4, 8, 8]
     assert "multiscales" in get_json(url + ".zattrs")
     assert status(url + "0/0/1/0/0/0") == 404, "the plane has not arrived"
     frame = np.arange(64, dtype=np.uint16).reshape(8, 8)
-    preview.add(0, frame)
+    running.add(0, frame)
     code, headers, body = get(url + "0/0/1/0/0/0")
     assert code == 200 and body == frame.astype("<u2").tobytes()
     assert headers["Cache-Control"] == "no-store", "a plane may be filled in again"
     assert status(url + "0/0/1/1/0/0") == 404
     assert status(url + "0/0/0/0/0/0") == 404, "the other channel is not this stack's"
-    assert status(f"{view.url}live/live-9/.zattrs") == 404
-    view.remove_preview(name)
+    assert status(f"{view.url}running/running-9/.zattrs") == 404
+    view.remove_running(name)
     assert status(url + ".zattrs") == 404
 
 
@@ -344,7 +344,7 @@ def test_where_a_live_view_looks_travels_beside_the_scene():
     assert answer == {"version": version, "sequence": 0, "follow": {"z": 35.0, "t": 0.0, "count": 1}}
     scene.look_at_newest({"z": 35.0, "t": 0.0})
     assert scene.follow["count"] == 1, "the same place again is no move"
-    scene.look_at_newest({"z": 40.0, "t": 0.0, "await": {"store": "live/live-1", "chunk": [0, 0, 8, 0, 0]}})
+    scene.look_at_newest({"z": 40.0, "t": 0.0, "await": {"store": "running/running-1", "chunk": [0, 0, 8, 0, 0]}})
     assert scene.follow["count"] == 2 and scene.follow["await"]["chunk"] == [0, 0, 8, 0, 0]
     scene.look_at_newest(None)
     assert scene.follow == {"count": 3}, "nothing is running any more"
@@ -392,8 +392,8 @@ def test_the_state_request_takes_all_three_numbers(viewers, tiles):
 def test_look_at_newest_names_the_chunk_to_wait_for(viewers):
     view = viewers()
     follow = lambda: view._server.scene.follow
-    view.look_at_newest(z=10.0, t=1.0, preview="live-2", chunk=[0, 0, 2, 1, 0])
-    assert follow() == {"z": 10.0, "t": 1.0, "await": {"store": "live/live-2", "chunk": [0, 0, 2, 1, 0]}, "count": 1}
+    view.look_at_newest(z=10.0, t=1.0, running="running-2", chunk=[0, 0, 2, 1, 0])
+    assert follow() == {"z": 10.0, "t": 1.0, "await": {"store": "running/running-2", "chunk": [0, 0, 2, 1, 0]}, "count": 1}
     view.look_at_newest(z=15.0)
     assert follow() == {"z": 15.0, "count": 2}
     view.look_at_newest()
@@ -582,8 +582,8 @@ def test_a_stopped_viewer_is_not_started_again(tiles):
     assert view._server is None
     # What only reads, or tells a page that is no longer there, passes quietly.
     view.landed(tiles[0], ["0/0.0.0.0.0"])
-    view.preview_landed("live-1", ["0/0/0/0/0/0"])
-    assert view.remove_preview("live-1") is False and view.position is None
+    view.running_landed("running-1", ["0/0/0/0/0/0"])
+    assert view.remove_running("running-1") is False and view.position is None
     assert view.layers == ["overview"] and len(view.stores("overview")) == 1
     view.stop()  # stopping twice is nothing
 

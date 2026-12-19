@@ -5,6 +5,8 @@
     python -m mesoSPIM.src.mesospim_viewer.demo --live     # a run being acquired, followed live
     python -m mesoSPIM.src.mesospim_viewer.demo --live --window    # the same in the Volume Viewer window (Qt)
     python -m mesoSPIM.src.mesospim_viewer.demo --live --from-disk # followed from disk alone, without the camera's frames
+    python -m mesoSPIM.src.mesospim_viewer.demo --preview          # Live: a pretend stage paints a preview
+    python -m mesoSPIM.src.mesospim_viewer.demo --preview --window # the same in the Volume Viewer window (Qt)
 
 The plain demo writes four two-channel tiles with numpy alone, two by two with
 a small overlap, each an ordinary OME-Zarr 0.4 store (zarr v2, uncompressed
@@ -429,7 +431,7 @@ def acquire(
         plan_levels,
     )
 
-    from .live import Stack
+    from .running import Stack
     from .state import WAVELENGTH_COLOURS
 
     root.mkdir(parents=True, exist_ok=True)
@@ -437,6 +439,19 @@ def acquire(
     zarr.open_group(str(folder), mode="a", zarr_format=3)
     rows, columns = tiles
     step = size * voxel_um[2] * 0.9  # a tenth of overlap
+    # Where every tile of the run lies, as mesoSPIM-control says it from its acquisition
+    # table with each stack: the viewer can then outline the tiles that are still to come.
+    places = tuple(
+        (
+            f"Tile {tile + 1}",
+            (
+                (tile % columns) * step, (tile % columns) * step + size * voxel_um[2],
+                (tile // columns) * step, (tile // columns) * step + size * voxel_um[1],
+                0.0, planes * voxel_um[0],
+            ),
+        )
+        for tile in range(rows * columns)
+    )
     for tile in range(rows * columns):
         row, column = divmod(tile, columns)
         origin = (0.0, row * step, column * step)
@@ -476,6 +491,7 @@ def acquire(
                         origin_um=origin,
                         tile=f"Tile {tile + 1}",
                         tiles=rows * columns,
+                        places=places,
                         folder=folder,
                         store=store,
                     )
@@ -541,6 +557,195 @@ def live(args) -> int:
     return 0
 
 
+# -- a preview: a pretend stage driven through a made-up specimen ---------------------------
+#
+# What the operator does in mesoSPIM's Live, done by a script: go to a place, look,
+# step through the depth there, go to the next place. The camera's picture comes from
+# ``specimen.py``, so what is painted can be compared with what is there.
+
+# The pretend camera: its frame in pixels (rows, columns) and the size of a pixel.
+PREVIEW_CAMERA = (2048, 2048)
+PREVIEW_PIXEL_UM = 1.0
+# The places the pretend stage goes to, across the specimen (x, y in micrometres), and
+# the depths it steps through at each (first, last, step).
+PREVIEW_PLACES = ((-2400.0, -1600.0), (-400.0, -1600.0), (1600.0, -1600.0), (1600.0, 400.0), (-400.0, 400.0), (-2400.0, 400.0))
+PREVIEW_DEPTHS = (-600.0, 600.0, 50.0)
+# The stage is read this often, the camera hands a frame over this often, and the stage
+# rests this long at each depth: long enough for the frame taken there to be kept.
+PREVIEW_READ_S = 0.1
+PREVIEW_FRAME_S = 0.25
+PREVIEW_REST_S = 0.8
+PREVIEW_MOVE_S = 0.2
+
+
+def preview_path(laps: int | None = 1, lasers=("488", "561")):
+    """Where the pretend stage is asked to go, step by step: (x, y, z, laser), with the
+    laser changing from one lap over the places to the next. ``laps=None`` never ends."""
+    first, last, step = PREVIEW_DEPTHS
+    depths = [first + at * step for at in range(int(round((last - first) / step)) + 1)]
+    lap = 0
+    while laps is None or lap < laps:
+        laser = lasers[lap % len(lasers)]
+        for at, (x, y) in enumerate(PREVIEW_PLACES):
+            # Down at one place and up at the next, as a hand on the joystick would.
+            for z in depths if at % 2 == 0 else reversed(depths):
+                yield x, y, z, laser
+        lap += 1
+
+
+def explore(
+    feed,
+    *,
+    laps: int | None = 1,
+    stop=None,
+    clock=time.monotonic,
+    sleep=time.sleep,
+    said=None,
+) -> None:
+    """Drive the pretend stage along :func:`preview_path` with Live on, and hand ``feed``
+    what mesoSPIM-control hands the viewer: every reading of the stage
+    (``feed.position(at, place)``), a thinned camera frame a few times a second
+    (``feed.frame(at, frame, about)``) and where the camera looks (``feed.stage(fov)``).
+
+    ``stop`` is asked before every reading and ends the drive when it says so. ``clock``
+    and ``sleep`` are for a test that does not want to wait. ``said`` is called with a
+    line of text now and then.
+    """
+    from . import specimen
+
+    rows, columns = PREVIEW_CAMERA
+    was = None
+    frame_at = -1e9
+    for x, y, z, laser in preview_path(laps):
+        began = clock()
+        while True:
+            if stop is not None and stop():
+                return
+            now = clock()
+            since = now - began
+            if since >= PREVIEW_REST_S + PREVIEW_MOVE_S:
+                break
+            # A short move from the place before, then standing still.
+            if was is None or since >= PREVIEW_MOVE_S:
+                at = (x, y, z)
+            else:
+                part = since / PREVIEW_MOVE_S
+                at = tuple(a + (b - a) * part for a, b in zip(was, (x, y, z)))
+            place = (at[2], at[1], at[0])  # z, y, x: where the frame's first pixel lies
+            feed.position(now, place)
+            if now - frame_at >= PREVIEW_FRAME_S:
+                frame_at = now
+                every = feed.thinning(PREVIEW_PIXEL_UM)
+                frame = specimen.frame_at(
+                    place, (-(-rows // every), -(-columns // every)), PREVIEW_PIXEL_UM * every, laser
+                )
+                feed.frame(now, frame, {
+                    "pixel_um": PREVIEW_PIXEL_UM * every, "laser": laser, "zoom": "1x", "place": place,
+                    "rotation": 0.0, "zeros": (0.0, 0.0, 0.0),
+                })
+                feed.stage({
+                    "x": [at[0], at[0] + columns * PREVIEW_PIXEL_UM],
+                    "y": [at[1], at[1] + rows * PREVIEW_PIXEL_UM],
+                    "z": at[2],
+                    "position": [at[0], at[1], at[2]],
+                })
+            sleep(PREVIEW_READ_S)
+        if said is not None and was is not None and (x, y) != was[:2]:
+            said(f"at x {x:.0f}, y {y:.0f} µm, laser {laser}")
+        was = (x, y, z)
+
+
+class _PreviewFeed:
+    """What :func:`explore` talks to: a ``Previews`` and whoever shows its preview, which
+    is the Volume Viewer window or, without Qt, a library and its viewer."""
+
+    def __init__(self, previews, shown, viewer=None) -> None:
+        self.previews = previews
+        self.shown = shown  # the window, or the library
+        self.viewer = viewer  # the library's viewer; None for the window, which has its own
+        shown.begin_preview(previews)
+
+    def thinning(self, pixel_um: float) -> int:
+        return self.previews.thinning(pixel_um)
+
+    def position(self, at: float, place) -> None:
+        self.previews.position(at, place)
+
+    def frame(self, at: float, frame, about: dict) -> None:
+        if self.viewer is None:
+            self.shown.preview_frame(at, frame, about)
+        else:
+            self.shown.preview_frame(at, frame, **about)
+
+    def stage(self, fov: dict) -> None:
+        if self.viewer is None:
+            self.shown.stage(fov)
+        else:
+            self.viewer.stage(fov)
+            self.shown.camera(fov)
+
+    def end(self) -> None:
+        self.previews.live_ended()
+        self.shown.end_preview()
+
+
+def preview(args) -> int:
+    """Live with a pretend stage driven through a made-up specimen: the preview as the
+    operator will see it, in a browser or in the Volume Viewer window."""
+    import threading
+
+    from .preview import Previews, Settings
+
+    # A plane is kept for every depth the stage stops at, so the volume has no gaps.
+    # The preview is saved as it is made, as at the microscope, unless no folder is given.
+    folder = Path(args.preview_folder) if args.preview_folder else None
+    previews = Previews(Settings(plane_um=PREVIEW_DEPTHS[2]), folder=folder)
+    laps = None if args.laps <= 0 else args.laps
+    if folder is not None:
+        print(f"previews are saved in {folder.resolve()}; {len(previews.listing())} are there from before")
+
+    def drive(feed) -> None:
+        previews.live_began()
+        explore(feed, laps=laps, said=print)
+        feed.end()
+        previews.flush()
+        print("Live has stopped; the preview stays on screen.")
+
+    if args.window:
+        from .viewer import _qt
+        from .window import make_window_class
+
+        qt = _qt()
+        app = qt.QtWidgets.QApplication.instance() or qt.QtWidgets.QApplication([])
+        window = make_window_class()(None)
+        window.resize(1280, 820)
+        window.show()
+        window.use_previews(previews)
+        threading.Thread(target=lambda: drive(_PreviewFeed(previews, window)), daemon=True).start()
+        code = app.exec() if hasattr(app, "exec") else app.exec_()
+        previews.close()  # what is still in memory is written, and no file is left open
+        return code
+
+    from .watch import Library
+
+    view = Viewer(port=args.port, ui=args.ui)
+    library = Library(view)
+    library.use_previews(previews)
+    url = view.start()
+    print(f"a preview is being made at {url}")
+    if not args.no_open:
+        view.open_in_browser()
+    threading.Thread(target=lambda: drive(_PreviewFeed(previews, library, view)), daemon=True).start()
+    try:
+        while True:
+            library.poll()
+            time.sleep(1.0)
+    except KeyboardInterrupt:
+        view.stop()
+        previews.close()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
@@ -563,7 +768,23 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="with --live: follow the run from disk alone, without the camera's frames",
     )
+    parser.add_argument(
+        "--preview",
+        action="store_true",
+        help="Live with a pretend stage driven through a made-up specimen: the preview builds up as it goes "
+        "(with --window: in the Qt Volume Viewer window)",
+    )
+    parser.add_argument(
+        "--laps", type=int, default=2,
+        help="with --preview: how often the stage goes over all its places, with another laser each time; 0 for without end",
+    )
+    parser.add_argument(
+        "--preview-folder", default="testdata/mesospim_previews",
+        help="with --preview: where the previews are saved, and found again at the next start; '' keeps them in memory only",
+    )
     args = parser.parse_args(argv)
+    if args.preview:
+        return preview(args)
     if args.live:
         return live(args)
 
